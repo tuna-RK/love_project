@@ -12,11 +12,43 @@ export function formatSigned(num) {
   return `${num}`;
 }
 
-export function renderGauge(value, max = 100, slots = 10) {
-  const ratio = Math.max(0, Math.min(1, value / max));
-  const filled = Math.round(ratio * slots);
-  const bar = "█".repeat(filled) + "░".repeat(slots - filled);
-  return `\`[${bar}] ${value}/${max}\``;
+export function formatAffectionTransition(previousScore, nextScore, delta) {
+  return `\`${previousScore} → ${nextScore} / 100\`（\`${formatSigned(delta)}\`）`;
+}
+
+export function formatDialogueBlockquote(rawDialogue, speakerShortName = "") {
+  let cleaned = String(rawDialogue || "").trim();
+
+  // Normalize accidental speaker prefixes like `明日香「...」` or `美咲「...」` per line
+  const speakerPrefixPattern = speakerShortName
+    ? new RegExp(`^(?:${speakerShortName}|美咲|明日香|紗良|凛)\\s*[：:]?\\s*`, "u")
+    : /^(?:美咲|明日香|紗良|凛)\s*[：:]?\s*/u;
+
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      let s = line.replace(speakerPrefixPattern, "");
+      if (s.startsWith("「") && s.endsWith("」")) {
+        s = s.slice(1, -1).trim();
+      }
+      return s;
+    });
+
+  cleaned = lines.join("\n");
+  if (cleaned.startsWith("「") && cleaned.endsWith("」")) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  const quotedLines = cleaned.split("\n");
+  if (quotedLines.length === 0 || !quotedLines[0]) {
+    return "> 「……」";
+  }
+
+  quotedLines[0] = `「${quotedLines[0]}`;
+  quotedLines[quotedLines.length - 1] = `${quotedLines[quotedLines.length - 1]}」`;
+  return quotedLines.map((l) => `> ${l}`).join("\n");
 }
 
 export function wrapCodeBlock(code, lang = "") {
@@ -45,7 +77,7 @@ export function renderPrReviewComment({
   diaryIssueNumber,
   repoFullName,
 }) {
-  const heroine = HEROINE_CATALOG[heroineId] || HEROINE_CATALOG.tsundere;
+  const heroine = HEROINE_CATALOG[heroineId] || HEROINE_CATALOG.asuka;
   const { nextState, chapter, storyEvent, ending, prHistory } = storyResult;
 
   const praiseMd =
@@ -78,7 +110,7 @@ export function renderPrReviewComment({
           "| :-: | :--- | :-: | :-: | :-: | :--- | :--- |",
           ...prHistory.map(
             (h, idx) =>
-              `| ${idx + 1} | \`${h.sha}\` ${escapeTableCell(h.subject)} | ${h.critical}/${h.error}/${h.warning} | \`${formatSigned(h.delta)}\` | \`${h.affection}/100\` | \`${h.routeStatus}\` | ${escapeTableCell(h.eventLabel)} |`
+              `| ${idx + 1} | \`${h.sha}\` ${escapeTableCell(h.subject)} | ${h.critical}/${h.error}/${h.warning} | \`${formatSigned(h.delta)}\` | **${h.affection} / 100** | \`${h.routeStatus}\` | ${escapeTableCell(h.eventLabel)} |`
           ),
           "",
           "</details>",
@@ -92,14 +124,14 @@ export function renderPrReviewComment({
 
   const lines = [
     `### Love Sim Code Review — ${heroine.name}`,
-    `**Season ${nextState.season} / Chapter ${chapter.number}**「${chapter.title}」`,
-    `**ルート判定:** \`${affectionResult.routeStatus}\` ／ **好感度:** ${renderGauge(nextState.affection[heroineId])}（\`${formatSigned(affectionResult.delta)}\`・${affectionResult.phaseLabel}）`,
+    `**${heroine.affiliation}** ／ **Season ${nextState.season} / Chapter ${chapter.number}**「${chapter.title}」`,
+    `**ルート判定:** \`${affectionResult.routeStatus}\` ／ **好感度:** ${formatAffectionTransition(affectionResult.previousAffection, nextState.affection[heroineId], affectionResult.delta)}・${affectionResult.phaseLabel}`,
     `**対象コミット:** \`${gitContext.shortSha}\` ／ **Lint (${lintResult.source}):** Critical \`${lintResult.counts.critical}\` ・ Error \`${lintResult.counts.error}\` ・ Warning \`${lintResult.counts.warning}\`${diaryLink}`,
     "",
     `#### ${narrative.scene_title}`,
     `*${narrative.stage_direction}*`,
     "",
-    `> 「${narrative.dialogue}」`,
+    formatDialogueBlockquote(narrative.dialogue, heroine.shortName),
     "",
     "#### 良かった点・改善ポイント",
     praiseMd,
@@ -117,12 +149,7 @@ export function renderPrReviewComment({
   }
 
   if (ending) {
-    lines.push(
-      "",
-      `---`,
-      `### ${ending.title}`,
-      `${ending.summary}`
-    );
+    lines.push("", "---", `### ${ending.title}`, `${ending.summary}`);
   }
 
   lines.push(
@@ -155,14 +182,13 @@ export function renderPrReviewComment({
 export function renderDiaryIssueBody(state) {
   const chapter =
     CHAPTERS.find((c) => c.number === state.chapter) || CHAPTERS[0];
-  const progressBar = renderGauge(state.commitsInSeason, SEASON_LENGTH, 10);
 
   const heroineRows = Object.values(HEROINE_CATALOG)
     .map((h) => {
       const score = state.affection?.[h.id] ?? 40;
       const phase = getAffectionPhaseLabel(getAffectionPhase(score));
       const activeTag = state.activeHeroine === h.id ? " **(Active)**" : "";
-      return `| ${h.name}${activeTag} | ${renderGauge(score)} | ${phase} |`;
+      return `| ${h.name}${activeTag} | **${score} / 100** | ${phase} |`;
     })
     .join("\n");
 
@@ -176,26 +202,26 @@ export function renderDiaryIssueBody(state) {
       ? state.endings
           .map(
             (e) =>
-              `- **Season ${e.season}** (${HEROINE_CATALOG[e.heroine]?.name || e.heroine}): ${e.title}（最終好感度 \`${e.affection}/100\`）`
+              `- **Season ${e.season}** (${HEROINE_CATALOG[e.heroine]?.name || e.heroine}): ${e.title}（最終好感度 **${e.affection} / 100**）`
           )
           .join("\n")
       : "- _まだエンディング未到達です（20コミットで1シーズン完結）_";
 
   return [
     DIARY_ISSUE_MARKER,
-    "# Love Sim 開発恋愛日誌（ステータス画面）",
+    "# Love Sim 開発恋愛日誌（INIAD HUB-1 ステータス画面）",
     "",
     "この Issue は `main` ブランチの Git 履歴を汚さずに、コミットごとのストーリーと好感度を記録するための専用ダッシュボードです。",
     "コミットや PR を進めるたびに、この本文のステータスが自動更新され、コメント欄に新しいエピソードが追記されます。",
     "",
     "## 現在の進行状況",
     `- **Season ${state.season} / Chapter ${chapter.number}**: ${chapter.title}`,
-    `- **シーズン進捗**: ${progressBar}（累計 ${state.totalCommits} コミット）`,
+    `- **シーズン進捗**: **${state.commitsInSeason} / ${SEASON_LENGTH} コミット**（累計 ${state.totalCommits} コミット）`,
     `- **連続開発日数**: ${state.streakDays} 日 ／ **累計エラー解消**: ${state.totalFixedErrors} 件 ／ **Clean Commit**: ${state.cleanCommitCount} 回`,
     "",
     "## ヒロイン好感度",
     "| ヒロイン | 好感度 | 関係フェーズ |",
-    "| :--- | :--- | :--- |",
+    "| :--- | :-: | :--- |",
     heroineRows,
     "",
     "## 獲得バッジ",
@@ -205,7 +231,7 @@ export function renderDiaryIssueBody(state) {
     endingsSection,
     "",
     "---",
-    "<sub>PR にラベル `heroine:tsundere` / `heroine:oneesan` / `heroine:kohai` を付けると、登場ヒロインを切り替えられます。</sub>",
+    "<sub>PR にラベル `heroine:asuka` / `heroine:oneesan` / `heroine:kohai` を付けると、登場ヒロインを切り替えられます（既定: 藤堂 明日香）。</sub>",
     "",
     serializeStateMarker(state),
   ].join("\n");
@@ -223,7 +249,7 @@ export function renderDiaryEpisodeComment({
   prNumber,
   repoFullName,
 }) {
-  const heroine = HEROINE_CATALOG[heroineId] || HEROINE_CATALOG.tsundere;
+  const heroine = HEROINE_CATALOG[heroineId] || HEROINE_CATALOG.asuka;
   const { nextState, chapter, storyEvent, ending, rolledOverNewSeason } =
     storyResult;
 
@@ -242,18 +268,21 @@ export function renderDiaryEpisodeComment({
     `### Season ${nextState.season} - Ep.${nextState.commitsInSeason}｜${narrative.scene_title}`,
     `**登場:** ${heroine.name} ／ **契機:** ${sourceTag}（${commitRef}）`,
     `**イベント:** ${storyEvent.label} ／ **Chapter ${chapter.number}:** ${chapter.title}`,
-    `**好感度:** ${renderGauge(nextState.affection[heroineId])}（\`${formatSigned(affectionResult.delta)}\`） ／ **Lint:** C:\`${lintResult.counts.critical}\` E:\`${lintResult.counts.error}\` W:\`${lintResult.counts.warning}\``,
+    `**好感度:** ${formatAffectionTransition(affectionResult.previousAffection, nextState.affection[heroineId], affectionResult.delta)} ／ **ルート:** \`${affectionResult.routeStatus}\` ／ **Lint:** C:\`${lintResult.counts.critical}\` E:\`${lintResult.counts.error}\` W:\`${lintResult.counts.warning}\``,
   ];
 
   if (rolledOverNewSeason) {
-    lines.push("", `> **New Season Start!** Season ${nextState.season} が幕を開けました！`);
+    lines.push(
+      "",
+      `> **New Season Start!** Season ${nextState.season} が幕を開けました！`
+    );
   }
 
   lines.push(
     "",
     `*${narrative.stage_direction}*`,
     "",
-    `> 「${narrative.dialogue}」`,
+    formatDialogueBlockquote(narrative.dialogue, heroine.shortName),
     "",
     `**コミット:** \`${gitContext.commitSubject}\``
   );

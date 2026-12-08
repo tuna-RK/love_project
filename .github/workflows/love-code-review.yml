@@ -8,12 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       heroine:
-        description: "Heroine persona (tsundere / oneesan / kohai / auto)"
+        description: "Heroine persona (asuka / oneesan / kohai / auto)"
         required: false
-        default: "tsundere"
+        default: "asuka"
         type: choice
         options:
-          - tsundere
+          - asuka
           - oneesan
           - kohai
           - auto
@@ -82,6 +82,6 @@ jobs:
                 && github.event.pull_request.head.sha
                 || github.sha
             }}
-          HEROINE: ${{ github.event.inputs.heroine || vars.LOVE_SIM_HEROINE || 'tsundere' }}
+          HEROINE: ${{ github.event.inputs.heroine || vars.LOVE_SIM_HEROINE || 'asuka' }}
           ESLINT_REPORT_PATH: eslint-report.json
         run: node scripts/love_review.mjs

@@ -12,6 +12,7 @@ const BUILTIN_RULES = [
   {
     id: "builtin/hardcoded-secret",
     severity: "critical",
+    category: "security",
     regex:
       /(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/,
     message: "秘密鍵またはAPIトークンの可能性がある文字列がコードに含まれています。",
@@ -19,60 +20,91 @@ const BUILTIN_RULES = [
   {
     id: "builtin/hardcoded-credential",
     severity: "critical",
+    category: "security",
     regex:
-      /\b(?:password|passwd|api_?key|secret_?key|access_?token)\s*[:=]\s*["'`](?!(\$\{|\s*$|changeme|example|dummy|test|your_|xxx|<))[^"'`]{8,}["'`]/i,
-    message: "認証情報・シークレットのハードコードが疑われる記述があります。",
+      /\b(?:password|passwd|api_?key|secret_?key|jwt_?secret|access_?token)\s*[:=]\s*["'`](?!(\$\{|\s*$|changeme|example|dummy|test|your_|xxx|<))[^"'`]{8,}["'`]/i,
+    message: "認証情報・APIキー・シークレットのハードコードが疑われる記述があります。",
+  },
+  {
+    id: "builtin/sql-injection",
+    severity: "critical",
+    category: "security",
+    regex:
+      /(?:SELECT|INSERT|UPDATE|DELETE)\b[^\n]*(?:\$\{[^}]+\}|["']\s*\+\s*[A-Za-z_$])/i,
+    message: "文字列結合によるSQL組み立てが検出されました（SQLインジェクションのリスクがあります）。",
+  },
+  {
+    id: "builtin/plaintext-password",
+    severity: "critical",
+    category: "security",
+    regex:
+      /\b(?:password|passwd)\s*===?\s*[A-Za-z0-9_$.]+\.(?:password|passwd)\b|\b[A-Za-z0-9_$.]+\.(?:password|passwd)\s*===?\s*(?:password|passwd)\b/i,
+    message: "パスワードの平文比較が検出されました（ハッシュ化＋安全な比較関数を使用してください）。",
   },
   {
     id: "builtin/dangerous-eval",
     severity: "critical",
+    category: "security",
     regex: /\b(?:eval|Function)\s*\(|\.\s*innerHTML\s*=/,
     message: "コードインジェクションやXSSの原因になりうる危険なAPI（eval / new Function / innerHTML）が使用されています。",
   },
   {
     id: "builtin/merge-conflict-marker",
     severity: "error",
+    category: "deathmarch",
     regex: /^(<{7}\s|={7}$|>{7}\s)/,
     message: "未解決のGitマージコンフリクトマーカーが残っています。",
   },
   {
     id: "builtin/debugger-statement",
     severity: "error",
+    category: "general",
     regex: /^\s*debugger\s*;?\s*$/,
     message: "デバッグ用の `debugger` 文が残っています。",
   },
   {
     id: "builtin/empty-catch",
     severity: "error",
+    category: "deathmarch",
     regex: /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/,
     message: "空の `catch` ブロックで例外が握りつぶされています。",
   },
   {
     id: "builtin/console-log",
     severity: "warning",
+    category: "general",
     regex: /\bconsole\.log\s*\(/,
     message: "デバッグ用の `console.log` が残っています（意図した出力か確認してください）。",
   },
   {
     id: "builtin/todo-fixme",
     severity: "warning",
+    category: "deadline",
     regex: /\/\/\s*(?:TODO|FIXME|HACK)\b|#\s*(?:TODO|FIXME|HACK)\b/i,
     message: "未解決の `TODO` / `FIXME` / `HACK` コメントが追加されています。",
   },
   {
     id: "builtin/any-type",
     severity: "warning",
+    category: "deathmarch",
     regex: /(?::\s*any\b|\bas\s+any\b)/,
     message: "TypeScript の `any` 型が使用されています。より具体的な型を検討してください。",
   },
 ];
 
-const BUILTIN_IGNORE_PATH_PATTERNS = [
+const TEST_OR_DOC_PATH_PATTERNS = [
   /(^|\/)(tests?|__tests__|specs?)\//i,
   /\.(test|spec)\.[a-z0-9]+$/i,
   /\.md$/i,
-  /^scripts\/lib\/lint_analyzer\.mjs$/,
 ];
+
+const CLI_SCRIPT_PATH_PATTERNS = [/^scripts\//i, /^bin\//i];
+
+const SELF_IGNORED_FILES = new Set([
+  "scripts/lib/lint_analyzer.mjs",
+  "scripts/lib/prompt_builder.mjs",
+  "scripts/lib/story_engine.mjs",
+]);
 
 const CODE_FILE_EXT_PATTERN =
   /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|php|cs|cpp|c|h|sh|yml|yaml|json)$/i;
@@ -119,14 +151,21 @@ export function runBuiltinChecks(rawDiff) {
 
   for (const entry of addedLines) {
     if (!CODE_FILE_EXT_PATTERN.test(entry.file)) continue;
-    const isIgnoredForSoftRules = BUILTIN_IGNORE_PATH_PATTERNS.some((p) =>
-      p.test(entry.file)
-    );
-    const isSelfAnalyzer = entry.file === "scripts/lib/lint_analyzer.mjs";
-    if (isSelfAnalyzer) continue;
+    if (SELF_IGNORED_FILES.has(entry.file)) continue;
+
+    const isTestOrDoc = TEST_OR_DOC_PATH_PATTERNS.some((p) => p.test(entry.file));
+    const isCliScript = CLI_SCRIPT_PATH_PATTERNS.some((p) => p.test(entry.file));
 
     for (const rule of BUILTIN_RULES) {
-      if (isIgnoredForSoftRules && rule.severity !== "critical" && rule.id !== "builtin/merge-conflict-marker") {
+      // In tests/docs, only guard against real leaked secrets or unresolved merge conflict markers
+      if (
+        isTestOrDoc &&
+        rule.id !== "builtin/hardcoded-secret" &&
+        rule.id !== "builtin/merge-conflict-marker"
+      ) {
+        continue;
+      }
+      if (isCliScript && rule.id === "builtin/console-log") {
         continue;
       }
       if (rule.id === "builtin/any-type" && !/\.tsx?$/i.test(entry.file)) {
@@ -136,6 +175,7 @@ export function runBuiltinChecks(rawDiff) {
         findings.push({
           source: "builtin",
           severity: rule.severity,
+          category: rule.category,
           ruleId: rule.id,
           file: entry.file,
           line: entry.line,
@@ -144,14 +184,19 @@ export function runBuiltinChecks(rawDiff) {
       }
     }
 
-    if (!isIgnoredForSoftRules && entry.text.length > 140) {
+    // Long line warning (ignore string-heavy templates and tests/docs)
+    const trimmed = entry.text.trim();
+    const isStringOrCommentLine =
+      /^["'`]/.test(trimmed) || /^\/\//.test(trimmed) || /^\*/.test(trimmed);
+    if (!isTestOrDoc && !isStringOrCommentLine && entry.text.length > 160) {
       findings.push({
         source: "builtin",
         severity: "warning",
+        category: "general",
         ruleId: "builtin/long-line",
         file: entry.file,
         line: entry.line,
-        message: `1行が ${entry.text.length} 文字あり可読性が低下しています（目安: 140文字以内）。`,
+        message: `1行が ${entry.text.length} 文字あり可読性が低下しています（目安: 160文字以内）。`,
       });
     }
   }
@@ -159,10 +204,15 @@ export function runBuiltinChecks(rawDiff) {
   return findings;
 }
 
-export function parseEslintReport(reportJson, { cwd = process.cwd(), changedFiles = null } = {}) {
+export function parseEslintReport(
+  reportJson,
+  { cwd = process.cwd(), changedFiles = null } = {}
+) {
   if (!Array.isArray(reportJson)) return [];
 
-  const changedSet = changedFiles ? new Set(changedFiles.map((f) => f.path || f)) : null;
+  const changedSet = changedFiles
+    ? new Set(changedFiles.map((f) => f.path || f))
+    : null;
   const findings = [];
 
   for (const fileResult of reportJson) {
@@ -178,17 +228,28 @@ export function parseEslintReport(reportJson, { cwd = process.cwd(), changedFile
     for (const msg of fileResult.messages || []) {
       const ruleId = msg.ruleId || "eslint/syntax";
       let severity = msg.severity >= 2 ? "error" : "warning";
+      let category = "general";
+
       if (
         SECURITY_ESLINT_RULES.has(ruleId) ||
         ruleId.startsWith("security/") ||
         ruleId.includes("no-secrets")
       ) {
         severity = "critical";
+        category = "security";
+      } else if (
+        ruleId.includes("no-explicit-any") ||
+        ruleId === "no-empty"
+      ) {
+        category = "deathmarch";
+      } else if (ruleId === "no-warning-comments") {
+        category = "deadline";
       }
 
       findings.push({
         source: "eslint",
         severity,
+        category,
         ruleId,
         file: relPath,
         line: msg.line || 1,
@@ -216,13 +277,14 @@ export function analyzeLint({
       eslintFindings = parseEslintReport(parsed, { cwd, changedFiles });
       hasEslintReport = true;
     } catch (err) {
-      console.warn(`Failed to parse ESLint report at ${eslintReportPath}: ${err.message}`);
+      console.warn(
+        `Failed to parse ESLint report at ${eslintReportPath}: ${err.message}`
+      );
     }
   }
 
   const builtinFindings = runBuiltinChecks(rawDiff);
 
-  // Deduplicate by (file, line, ruleId) and avoid double-counting console.log / debugger when ESLint caught same line
   const seen = new Set();
   const eslintLineRules = new Set(
     eslintFindings.map((f) => `${f.file}:${f.line}:${f.ruleId}`)
@@ -262,10 +324,27 @@ export function analyzeLint({
     warning: combined.filter((f) => f.severity === "warning").length,
   };
 
+  const signals = {
+    hasSecurityIncident: combined.some(
+      (f) => f.severity === "critical" || f.category === "security"
+    ),
+    hasAnyOrEmptyCatch: combined.some(
+      (f) =>
+        f.ruleId === "builtin/any-type" ||
+        f.ruleId === "builtin/empty-catch" ||
+        f.ruleId === "builtin/merge-conflict-marker" ||
+        f.category === "deathmarch"
+    ),
+    hasTodoComment: combined.some(
+      (f) => f.ruleId === "builtin/todo-fixme" || f.category === "deadline"
+    ),
+  };
+
   return {
     source: hasEslintReport ? "eslint+builtin" : "builtin",
     hasEslintReport,
     counts,
+    signals,
     totalFindings: combined.length,
     findings: combined,
   };

@@ -6,6 +6,7 @@ import { analyzeLint } from "./lib/lint_analyzer.mjs";
 import { calculateAffection } from "./lib/affection_engine.mjs";
 import {
   advanceStory,
+  appendMemoryToState,
   createInitialState,
   extractStateFromIssueBody,
   getPreviousLintCounts,
@@ -68,7 +69,7 @@ export async function runLoveSim(env = process.env) {
 
   // 2. Load persistent story state from dedicated Diary Issue (without polluting main branch)
   let diaryIssue = null;
-  let currentState = createInitialState(HEROINE || "tsundere");
+  let currentState = createInitialState(HEROINE || "asuka");
   let prLabels = [];
 
   if (gh) {
@@ -77,7 +78,7 @@ export async function runLoveSim(env = process.env) {
       if (diaryIssue) {
         currentState = extractStateFromIssueBody(
           diaryIssue.body,
-          HEROINE || "tsundere"
+          HEROINE || "asuka"
         );
       }
       if (eventMode === "pull_request" && PR_NUMBER) {
@@ -146,6 +147,19 @@ export async function runLoveSim(env = process.env) {
     storyEvent: storyResult.storyEvent,
     chapter: storyResult.chapter,
     ending: storyResult.ending,
+    recentMemories: currentState.recentMemories || [],
+    hasPreviousCommit: Boolean(previousLintCounts),
+  });
+
+  // Persist short memory of this episode so future commits stay narratively connected
+  storyResult.nextState = appendMemoryToState(storyResult.nextState, {
+    sha: gitContext.shortSha,
+    heroine: heroineId,
+    eventLabel: storyResult.storyEvent.label,
+    sceneTitle: narrative.scene_title,
+    affection: storyResult.nextState.affection[heroineId],
+    routeStatus: affectionResult.routeStatus,
+    summary: narrative.dialogue,
   });
 
   // 8. Persist state & post outputs (Diary Issue + PR comment if pull_request)

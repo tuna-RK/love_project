@@ -158,7 +158,7 @@ export function calculateAffection({
 
   let routeStatus = "NORMAL";
   if (critical > 0 || nextAffection <= 10) {
-    routeStatus = "BAD_END_CRISIS";
+    routeStatus = "BAD_END";
   } else if (error > 0) {
     routeStatus = "WARNING";
   } else if (nextAffection >= 75) {

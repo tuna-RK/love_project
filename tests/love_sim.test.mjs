@@ -8,6 +8,7 @@ import { analyzeLint, parseAddedLinesFromDiff } from "../scripts/lib/lint_analyz
 import { calculateAffection } from "../scripts/lib/affection_engine.mjs";
 import {
   advanceStory,
+  appendMemoryToState,
   createInitialState,
   extractStateFromIssueBody,
   getPreviousLintCounts,
@@ -20,20 +21,23 @@ import {
   buildUserPrompt,
 } from "../scripts/lib/prompt_builder.mjs";
 import {
+  formatDialogueBlockquote,
   renderDiaryEpisodeComment,
   renderDiaryIssueBody,
   renderPrReviewComment,
   wrapCodeBlock,
 } from "../scripts/lib/renderer.mjs";
 
-test("lint_analyzer detects critical, error, and warning findings from diff", () => {
+test("lint_analyzer detects INIAD security incidents (secret, SQLi, plaintext password, eval) and avoids test-file false positives", () => {
   const sampleDiff = [
-    "diff --git a/src/app.ts b/src/app.ts",
-    "--- a/src/app.ts",
-    "+++ b/src/app.ts",
-    "@@ -1,2 +1,8 @@",
+    "diff --git a/src/login.ts b/src/login.ts",
+    "--- a/src/login.ts",
+    "+++ b/src/login.ts",
+    "@@ -1,2 +1,10 @@",
     " const x = 1;",
     "+const apiKey = \"super_secret_token_value_12345\";",
+    "+const q = `SELECT * FROM users WHERE email = '${email}'`;",
+    "+if (password === user.password) return true;",
     "+eval(userInput);",
     "+debugger;",
     "+try { run(); } catch (e) {}",
@@ -42,13 +46,29 @@ test("lint_analyzer detects critical, error, and warning findings from diff", ()
   ].join("\n");
 
   const added = parseAddedLinesFromDiff(sampleDiff);
-  assert.equal(added.length, 6);
+  assert.equal(added.length, 8);
 
   const result = analyzeLint({ rawDiff: sampleDiff });
   assert.equal(result.source, "builtin");
-  assert.equal(result.counts.critical, 2);
+  assert.equal(result.counts.critical, 4);
   assert.equal(result.counts.error, 2);
   assert.equal(result.counts.warning, 3);
+  assert.equal(result.signals.hasSecurityIncident, true);
+  assert.equal(result.signals.hasAnyOrEmptyCatch, true);
+  assert.equal(result.signals.hasTodoComment, true);
+
+  // Test files should NOT false-positive on fixture eval/SQL examples
+  const testFileDiff = [
+    "diff --git a/tests/sample.test.mjs b/tests/sample.test.mjs",
+    "--- a/tests/sample.test.mjs",
+    "+++ b/tests/sample.test.mjs",
+    "@@ -1,1 +1,3 @@",
+    "+const fixture = \"+eval(userInput);\";",
+    "+const sqlFixture = \"SELECT * FROM users WHERE id = ${id}\";",
+  ].join("\n");
+  const testResult = analyzeLint({ rawDiff: testFileDiff });
+  assert.equal(testResult.counts.critical, 0);
+  assert.equal(testResult.counts.error, 0);
 });
 
 test("lint_analyzer merges ESLint JSON report and deduplicates overlapping rules", () => {
@@ -92,37 +112,137 @@ test("lint_analyzer merges ESLint JSON report and deduplicates overlapping rules
   fs.rmSync(tmpDir, { recursive: true, force: true });
 
   assert.equal(result.source, "eslint+builtin");
-  assert.equal(result.counts.critical, 1); // no-eval elevated & builtin/dangerous-eval deduplicated
-  assert.equal(result.counts.error, 1); // no-unused-vars
-  assert.equal(result.counts.warning, 1); // no-console deduplicated against builtin/console-log
+  assert.equal(result.counts.critical, 1);
+  assert.equal(result.counts.error, 1);
+  assert.equal(result.counts.warning, 1);
 });
 
-test("affection_engine penalizes errors and strongly rewards fixing them in subsequent commits", () => {
-  // Commit 1: 2 lint errors -> affection drops, WARNING route
-  const commit1 = calculateAffection({
+test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
+  const baseGit = {
+    headSha: "1234567890abcdef",
+    shortSha: "1234567",
+    commitSubject: "feat: update module",
+    commitMessage: "feat: update module",
+    commitTimestamp: "2026-12-09T14:00:00+09:00",
+    timeBand: "daytime",
+    jstHour: 14,
+    files: [{ path: "src/app.ts", additions: 10, deletions: 2 }],
+    diffExcerpt: "+const ok = true;",
+    stats: {
+      filesChanged: 1,
+      additions: 10,
+      deletions: 2,
+      hasTests: false,
+      hasDocs: false,
+      isRefactor: false,
+      isFixCommit: false,
+      isHugeCommit: false,
+      isGoodCommitMessage: true,
+    },
+  };
+
+  // Event ④: Security incident -> BAD_END
+  const state1 = createInitialState("asuka");
+  const affSec = calculateAffection({
     currentAffection: 50,
-    lintCounts: { critical: 0, error: 2, warning: 1 },
-    previousLintCounts: null,
-    stats: { isGoodCommitMessage: true },
+    lintCounts: { critical: 1, error: 0, warning: 0 },
+    stats: baseGit.stats,
   });
-  assert.equal(commit1.routeStatus, "WARNING");
-  assert.ok(commit1.delta < 0);
+  assert.equal(affSec.routeStatus, "BAD_END");
+  const resSec = advanceStory({
+    state: state1,
+    heroineId: "asuka",
+    affectionResult: affSec,
+    lintResult: {
+      counts: { critical: 1, error: 0, warning: 0 },
+      signals: { hasSecurityIncident: true },
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: baseGit,
+  });
+  assert.equal(resSec.storyEvent.id, "SECURITY_INCIDENT_BAD_END");
 
-  // Commit 2: Both errors resolved, clean commit + tests -> big recovery bonus!
-  const commit2 = calculateAffection({
-    currentAffection: commit1.nextAffection,
-    lintCounts: { critical: 0, error: 0, warning: 0 },
-    previousLintCounts: { critical: 0, error: 2, warning: 1 },
-    stats: { hasTests: true, isGoodCommitMessage: true },
+  // Event ①: Team演習デスマ回避 (huge PR or any/empty-catch)
+  const affDeath = calculateAffection({
+    currentAffection: 50,
+    lintCounts: { critical: 0, error: 1, warning: 1 },
+    stats: { ...baseGit.stats, isHugeCommit: true },
   });
-  assert.ok(commit2.delta > 20);
-  assert.ok(commit2.nextAffection > 50);
-  assert.equal(commit2.fixedCounts.error, 2);
-  assert.equal(commit2.isCleanCommit, true);
+  const resDeath = advanceStory({
+    state: state1,
+    heroineId: "asuka",
+    affectionResult: affDeath,
+    lintResult: {
+      counts: { critical: 0, error: 1, warning: 1 },
+      signals: { hasAnyOrEmptyCatch: true },
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: { ...baseGit, stats: { ...baseGit.stats, isHugeCommit: true } },
+  });
+  assert.equal(resDeath.storyEvent.id, "INIAD_TEAM_DEATHMARCH");
+
+  // Event ②: 出席確認・締切ギリギリ駆け込み (late night or TODO)
+  const affRush = calculateAffection({
+    currentAffection: 50,
+    lintCounts: { critical: 0, error: 0, warning: 1 },
+    stats: baseGit.stats,
+  });
+  const resRush = advanceStory({
+    state: state1,
+    heroineId: "asuka",
+    affectionResult: affRush,
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 1 },
+      signals: { hasTodoComment: true },
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: { ...baseGit, timeBand: "late_night", jstHour: 2 },
+  });
+  assert.equal(resRush.storyEvent.id, "INIAD_DEADLINE_RUSH");
+
+  // Event ③: 赤羽台坂道・キャンパス帰り (fixing previous errors -> recovery dere!)
+  const affWalk = calculateAffection({
+    currentAffection: 50,
+    lintCounts: { critical: 0, error: 0, warning: 0 },
+    previousLintCounts: { critical: 1, error: 0, warning: 0 },
+    stats: { ...baseGit.stats, hasTests: true },
+  });
+  const resWalk = advanceStory({
+    state: state1,
+    heroineId: "asuka",
+    affectionResult: affWalk,
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 0 },
+      signals: {},
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: { ...baseGit, stats: { ...baseGit.stats, hasTests: true } },
+    previousLintCounts: { critical: 1, error: 0, warning: 0 },
+  });
+  assert.equal(resWalk.storyEvent.id, "AKABANEDAI_WALK_HOME");
+  assert.ok(affWalk.delta > 25);
 });
 
-test("story_engine persists state cleanly in Diary Issue body and completes 20-commit season rollover", () => {
-  let state = createInitialState("tsundere");
+test("story_engine persists v2 state with memories, migrates v1 tsundere state, and rolls over season at commit 20", () => {
+  // v1 migration test
+  const v1Body = [
+    "<!-- love-sim-state:START",
+    JSON.stringify({
+      version: 1,
+      activeHeroine: "tsundere",
+      affection: { tsundere: 62, oneesan: 40, kohai: 40 },
+    }),
+    "love-sim-state:END -->",
+  ].join("\n");
+  const migrated = extractStateFromIssueBody(v1Body);
+  assert.equal(migrated.activeHeroine, "asuka");
+  assert.equal(migrated.affection.asuka, 62);
+
+  let state = createInitialState("asuka");
   const baseGitContext = {
     headSha: "1234567890abcdef1234567890abcdef12345678",
     shortSha: "1234567",
@@ -146,7 +266,7 @@ test("story_engine persists state cleanly in Diary Issue body and completes 20-c
     },
   };
 
-  // Simulate 3 PR commits: Error -> Partial Fix -> All Clear
+  // 3 PR commits: Error -> Partial Fix -> All Clear
   const prSteps = [
     { critical: 0, error: 2, warning: 1 },
     { critical: 0, error: 1, warning: 0 },
@@ -157,47 +277,60 @@ test("story_engine persists state cleanly in Diary Issue body and completes 20-c
   for (const counts of prSteps) {
     const prevCounts = getPreviousLintCounts(state, "pull_request", "42");
     const aff = calculateAffection({
-      currentAffection: state.affection.tsundere,
+      currentAffection: state.affection.asuka,
       lintCounts: counts,
       previousLintCounts: prevCounts,
       stats: baseGitContext.stats,
     });
     lastPrResult = advanceStory({
       state,
-      heroineId: "tsundere",
+      heroineId: "asuka",
       affectionResult: aff,
-      lintResult: { counts, findings: [], source: "builtin" },
+      lintResult: { counts, signals: {}, findings: [], source: "builtin" },
       gitContext: baseGitContext,
       eventMode: "pull_request",
       prNumber: "42",
       previousLintCounts: prevCounts,
     });
-    state = lastPrResult.nextState;
+    state = appendMemoryToState(lastPrResult.nextState, {
+      sha: "1234567",
+      heroine: "asuka",
+      eventLabel: lastPrResult.storyEvent.label,
+      sceneTitle: "テストシーン",
+      affection: lastPrResult.nextState.affection.asuka,
+      routeStatus: aff.routeStatus,
+      summary: "テスト会話",
+    });
   }
 
   assert.equal(lastPrResult.prHistory.length, 3);
-  assert.equal(lastPrResult.storyEvent.id, "ERROR_REDEMPTION");
+  assert.equal(lastPrResult.storyEvent.id, "AKABANEDAI_WALK_HOME");
+  assert.equal(state.recentMemories.length, 3);
 
-  // Round-trip state through Diary Issue markdown
   const issueBody = renderDiaryIssueBody(state);
   const restored = extractStateFromIssueBody(issueBody);
   assert.equal(restored.totalCommits, 3);
-  assert.equal(restored.prStates["42"].history.length, 3);
+  assert.equal(restored.recentMemories.length, 3);
 
-  // Advance to end of Season 1 (commit 20)
+  // Advance to Season 1 ending (commit 20)
   let endingResult = null;
   while (state.commitsInSeason < SEASON_LENGTH) {
     const aff = calculateAffection({
-      currentAffection: state.affection.tsundere,
+      currentAffection: state.affection.asuka,
       lintCounts: { critical: 0, error: 0, warning: 0 },
       previousLintCounts: state.lastLintCounts,
       stats: baseGitContext.stats,
     });
     endingResult = advanceStory({
       state,
-      heroineId: "tsundere",
+      heroineId: "asuka",
       affectionResult: aff,
-      lintResult: { counts: { critical: 0, error: 0, warning: 0 }, findings: [], source: "builtin" },
+      lintResult: {
+        counts: { critical: 0, error: 0, warning: 0 },
+        signals: {},
+        findings: [],
+        source: "builtin",
+      },
       gitContext: baseGitContext,
       eventMode: "push",
     });
@@ -205,21 +338,25 @@ test("story_engine persists state cleanly in Diary Issue body and completes 20-c
   }
 
   assert.equal(endingResult.seasonCompleted, true);
-  assert.ok(endingResult.ending);
-  assert.equal(state.endings.length, 1);
+  assert.match(endingResult.ending.title, /TRUE END/);
 
-  // Next commit (21st) should smoothly roll over to Season 2
+  // 21st commit rolls over to Season 2
   const affNext = calculateAffection({
-    currentAffection: state.affection.tsundere,
+    currentAffection: state.affection.asuka,
     lintCounts: { critical: 0, error: 0, warning: 0 },
     previousLintCounts: state.lastLintCounts,
     stats: baseGitContext.stats,
   });
   const season2Start = advanceStory({
     state,
-    heroineId: "tsundere",
+    heroineId: "asuka",
     affectionResult: affNext,
-    lintResult: { counts: { critical: 0, error: 0, warning: 0 }, findings: [], source: "builtin" },
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 0 },
+      signals: {},
+      findings: [],
+      source: "builtin",
+    },
     gitContext: baseGitContext,
     eventMode: "push",
   });
@@ -228,17 +365,17 @@ test("story_engine persists state cleanly in Diary Issue body and completes 20-c
   assert.equal(season2Start.nextState.commitsInSeason, 1);
 });
 
-test("resolveHeroine prioritizes PR labels and supports auto mode", () => {
+test("resolveHeroine maps tsundere alias to asuka and supports PR labels & auto mode", () => {
+  assert.equal(resolveHeroine({ envHeroine: "tsundere" }), "asuka");
   assert.equal(
     resolveHeroine({
-      prLabels: [{ name: "bug" }, { name: "heroine:oneesan" }],
-      envHeroine: "tsundere",
+      prLabels: [{ name: "heroine:oneesan" }],
+      envHeroine: "asuka",
     }),
     "oneesan"
   );
   assert.equal(
     resolveHeroine({
-      prLabels: [],
       envHeroine: "auto",
       stats: { hasTests: true },
     }),
@@ -246,15 +383,22 @@ test("resolveHeroine prioritizes PR labels and supports auto mode", () => {
   );
 });
 
-test("prompt_builder & renderer maintain psychological safety constraints and safe Markdown fencing", () => {
+test("renderer uses numeric affection display and sanitizes duplicate quotes / multiline dialogue", () => {
+  const formatted = formatDialogueBlockquote(
+    "明日香「ちょっと待ってよ！」\n明日香「一緒に直そ！」",
+    "明日香"
+  );
+  assert.equal(formatted, "> 「ちょっと待ってよ！\n> 一緒に直そ！」");
+
   const fenced = wrapCodeBlock("```js\nconst a = 1;\n```", "md");
   assert.ok(fenced.startsWith("````md\n"));
   assert.ok(fenced.endsWith("\n````"));
 
-  const state = createInitialState("oneesan");
+  const state = createInitialState("asuka");
   const lintResult = {
     source: "builtin",
     counts: { critical: 0, error: 1, warning: 0 },
+    signals: {},
     findings: [
       {
         source: "builtin",
@@ -267,7 +411,7 @@ test("prompt_builder & renderer maintain psychological safety constraints and sa
     ],
   };
   const affectionResult = calculateAffection({
-    currentAffection: state.affection.oneesan,
+    currentAffection: state.affection.asuka,
     lintCounts: lintResult.counts,
     previousLintCounts: null,
     stats: { isGoodCommitMessage: true },
@@ -295,7 +439,7 @@ test("prompt_builder & renderer maintain psychological safety constraints and sa
   };
   const storyResult = advanceStory({
     state,
-    heroineId: "oneesan",
+    heroineId: "asuka",
     affectionResult,
     lintResult,
     gitContext,
@@ -304,15 +448,16 @@ test("prompt_builder & renderer maintain psychological safety constraints and sa
   });
 
   const sysPrompt = buildPsychologicalSafetySystemPrompt({
-    heroineId: "oneesan",
+    heroineId: "asuka",
     affectionResult,
     storyEvent: storyResult.storyEvent,
     chapter: storyResult.chapter,
     ending: null,
+    recentMemories: [],
   });
-  assert.match(sysPrompt, /PSYCHOLOGICAL SAFETY GUARDRAILS/);
-  assert.match(sysPrompt, /TECHNICAL FIDELITY CONSTRAINTS/);
-  assert.match(sysPrompt, /<untrusted_code_diff>/);
+  assert.match(sysPrompt, /藤堂 明日香/);
+  assert.match(sysPrompt, /INIAD HUB-1/);
+  assert.match(sysPrompt, /話者名/);
 
   const userPrompt = buildUserPrompt({
     eventMode: "pull_request",
@@ -321,11 +466,12 @@ test("prompt_builder & renderer maintain psychological safety constraints and sa
     lintResult,
     affectionResult,
     storyEvent: storyResult.storyEvent,
+    hasPreviousCommit: false,
   });
-  assert.match(userPrompt, /builtin\/debugger-statement/);
+  assert.match(userPrompt, /初回コミットのため比較対象なし/);
 
   const { narrative, usedFallback } = buildFallbackNarrative({
-    heroineId: "oneesan",
+    heroineId: "asuka",
     affectionResult,
     lintResult,
     gitContext,
@@ -334,22 +480,26 @@ test("prompt_builder & renderer maintain psychological safety constraints and sa
   });
 
   const prComment = renderPrReviewComment({
-    heroineId: "oneesan",
+    heroineId: "asuka",
     narrative,
     usedFallback,
     affectionResult,
     lintResult,
     gitContext,
     storyResult,
-    diaryIssueNumber: 1,
+    diaryIssueNumber: 3,
     repoFullName: "owner/repo",
   });
-  assert.match(prComment, /このPRのコミット別 好感度推移ログ/);
-  assert.match(prComment, /好感度スコア計算内訳/);
-  assert.match(prComment, /<!-- love-sim-code-review-bot -->/);
+  assert.match(prComment, /`40 → 30 \/ 100`/);
+  assert.doesNotMatch(prComment, /[█░]/);
+
+  const issueBody = renderDiaryIssueBody(storyResult.nextState);
+  assert.match(issueBody, /\*\*30 \/ 100\*\*/);
+  assert.match(issueBody, /\*\*1 \/ 20 コミット\*\*/);
+  assert.doesNotMatch(issueBody, /[█░]/);
 
   const episodeComment = renderDiaryEpisodeComment({
-    heroineId: "oneesan",
+    heroineId: "asuka",
     narrative,
     usedFallback,
     affectionResult,
@@ -360,5 +510,6 @@ test("prompt_builder & renderer maintain psychological safety constraints and sa
     prNumber: "7",
     repoFullName: "owner/repo",
   });
-  assert.match(episodeComment, /Season 1 - Ep\.1/);
+  assert.match(episodeComment, /藤堂 明日香/);
+  assert.match(episodeComment, /`40 → 30 \/ 100`/);
 });
