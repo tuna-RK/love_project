@@ -1,15 +1,24 @@
-name: Love Sim Code Review
+name: Love Sim Review & Commit Story
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Serialize updates so the dedicated Diary Issue state never races across rapid pushes
+concurrency:
+  group: love-sim-${{ github.repository }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
+  issues: write
   pull-requests: write
 
 jobs:
-  review:
+  love-sim:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -22,13 +31,41 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run Love Sim Reviewer
+      - name: Run ESLint JSON report (optional if configured)
+        continue-on-error: true
+        run: |
+          if [ -f package.json ] && (ls eslint.config.* .eslintrc* >/dev/null 2>&1); then
+            if [ -f package-lock.json ]; then
+              npm ci --ignore-scripts
+            else
+              npm install --ignore-scripts
+            fi
+            if [ -x ./node_modules/.bin/eslint ]; then
+              ./node_modules/.bin/eslint . --format json --output-file eslint-report.json || true
+            fi
+          else
+            echo "ESLint config not found; using built-in deterministic static checks."
+          fi
+
+      - name: Run Asuka INIAD Love Sim Reviewer & Story Engine
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.LOVE_SIM_OPENAI_MODEL || 'gpt-4.1-mini' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL_NAME: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
-          HEAD_REF: ${{ github.event.pull_request.head.sha }}
-          HEROINE: tsundere
+          BASE_REF: >-
+            ${{
+              github.event_name == 'pull_request'
+                && github.event.pull_request.base.sha
+                || (github.event_name == 'push' && github.event.before || 'HEAD~1')
+            }}
+          HEAD_REF: >-
+            ${{
+              github.event_name == 'pull_request'
+                && github.event.pull_request.head.sha
+                || github.sha
+            }}
+          ESLINT_REPORT_PATH: eslint-report.json
         run: node scripts/love_review.mjs
