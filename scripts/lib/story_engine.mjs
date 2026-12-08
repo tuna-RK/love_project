@@ -6,9 +6,12 @@ export const STATE_END_MARKER = "love-sim-state:END -->";
 
 export const INIAD_WORLD = {
   university: "東洋大学 情報連携学部（INIAD）",
-  campus: "赤羽台キャンパス（INIAD HUB-1）",
+  campus: "赤羽台キャンパス（INIAD HUB-1 / WELLB）",
   localTerms: [
-    "HUB-1（ラウンジ・作業スペース）",
+    "HUB-1（ラウンジ・作業スペース。20時で閉館するため、20時以降や深夜にHUB-1にいる描写は絶対に書かない）",
+    "1食（夕方〜夜に作業する食堂。20時で閉まるので、作業が続くときは23時まで開いているWELLBへ移動する）",
+    "WELLB（23時まで開いている建物。1食やHUB-1が20時で閉まったあと、続きの作業をするときに移る場所）",
+    "23時以降の深夜作業（キャンパスは閉まっているので、自宅からDiscord通話でつないで作業する）",
     "2食（履修や課題の相談をするいつもの食堂。会話内で『（2階食堂）』等の補足説明は絶対に入れない）",
     "生協（空きコマに焼きそばや飲み物・軽食を買いに行く購買）",
     "糖朝カフェ（昼食に油淋鶏を食べに行く定番スポット）",
@@ -29,7 +32,7 @@ export const ASUKA_PROFILE = {
   firstPerson: "私",
   secondPerson: "あなた（ツッコミが強いときは『あんた』が少し混ざる）",
   speechStyle:
-    "大学同期らしいハキハキしたカジュアルなツンデレ口調（「〜でしょ！」「〜じゃない！」「〜なさいよね」「〜みたいね」「〜なんだから」「〜いる？」など）。お姉様っぽい「〜わね」や堅すぎる敬語は使わない。",
+    "大学同期らしいツンデレ口調（「〜でしょ！」「〜じゃない！」「〜なさいよね」「〜わね」「〜わよ」「〜ましょ」「〜なんだから」「〜いる？」など）。堅すぎる敬語は使わない。",
   profile: [
     "赤羽台キャンパス（INIAD HUB-1）でいつもPCを開いている、ちょっと負けず嫌いで面倒見のいい同期。",
     "「情報連携」の精神を大事にしており、属人化したスパゲッティコードやドキュメント・型定義のない実装を見ると放っておけない。",
@@ -120,9 +123,9 @@ export const CHAPTERS = [
     number: 4,
     minCommit: 15,
     maxCommit: 19,
-    title: "発表前夜 — HUB-1 深夜の統合マージ",
+    title: "発表前夜 — WELLB と Discord の統合マージ",
     description:
-      "INIAD実習の発表直前。積み上げたコミットを信じ、隣の席で最後の仕上げに挑む。",
+      "INIAD実習の発表直前。20時に1食が閉まってWELLBへ移動し、さらに深夜はDiscord通話で最後の仕上げに挑む。",
   },
   {
     number: 5,
@@ -337,9 +340,9 @@ export function detectStoryEvent({
       id: "INIAD_TEAM_DEATHMARCH",
       label: "チーム演習（INIAD実習）デスマ回避イベント",
       situation:
-        "発表前日の深夜、HUB-1 の作業スペース（または Discord の通話）で統合マージ作業中に大規模変更・any型・例外握りつぶし・バグが発覚するシチュエーション。隣の席で一緒に朝までデバッグしてくれる。",
+        "発表前日の夜、1食で作業していたら20時で閉まってしまい、23時まで開いているWELLBへ移動して（23時以降の深夜なら自宅からDiscord通話で）統合マージ作業中に大規模変更・any型・例外握りつぶし・バグが発覚するシチュエーション。一緒にデバッグしてくれる。",
       sampleLine:
-        "ちょっと！ チーム演習の発表前日にこんな未検証のコードマージしようとしてるの！？ みんなに迷惑かけたらどうするのよ……ほら、私の隣の席座りなさい。朝まで一緒にデバッグしてあげるから！",
+        "ちょっと！ チーム演習の発表前日にこんな未検証のコードマージしようとしてるの！？ 1食ももう20時で閉まるし、WELLBに移って続きやるわよ。ほら、私の隣の席座りなさい。ちゃんと通るまで一緒にデバッグしてあげるから！",
     };
   }
 
@@ -525,7 +528,7 @@ export function advanceStory({
   const badgeSet = new Set(next.badges || []);
   if (next.cleanCommitCount >= 1) badgeSet.add("First Clean Commit");
   if (next.totalFixedErrors >= 5) badgeSet.add("Bug Slayer");
-  if (gitContext.timeBand === "late_night") badgeSet.add("HUB-1 Night Owl");
+  if (gitContext.timeBand === "late_night") badgeSet.add("深夜Discord作業");
   if (gitContext.stats.isRefactor) badgeSet.add("Refactor Master");
   if (gitContext.stats.hasTests) badgeSet.add("Test Guardian");
   if (next.streakDays >= 3) badgeSet.add("3-Day Streak");

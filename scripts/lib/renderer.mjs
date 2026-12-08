@@ -1,6 +1,5 @@
 import {
   ASUKA_PROFILE,
-  CHAPTERS,
   INIAD_EVENT_CATALOG,
   SEASON_LENGTH,
   serializeStateMarker,
@@ -73,7 +72,7 @@ export function renderPrReviewComment({
   diaryIssueNumber,
   repoFullName,
 }) {
-  const { nextState, chapter, storyEvent, ending, prHistory } = storyResult;
+  const { nextState, storyEvent, ending, prHistory } = storyResult;
 
   const praiseMd =
     narrative.praise_points?.length > 0
@@ -101,11 +100,11 @@ export function renderPrReviewComment({
           "<details>",
           `<summary>このPRのコミット別 好感度推移ログ（全 ${prHistory.length} コミット）</summary>`,
           "",
-          "| # | Commit | Lint (C/E/W) | 変化 | 累計好感度 | ルート | イベント |",
-          "| :-: | :--- | :-: | :-: | :-: | :--- | :--- |",
+          "| # | Commit | Lint (C/E/W) | 変化 | 累計好感度 | イベント |",
+          "| :-: | :--- | :-: | :-: | :-: | :--- |",
           ...prHistory.map(
             (h, idx) =>
-              `| ${idx + 1} | \`${h.sha}\` ${escapeTableCell(h.subject)} | ${h.critical}/${h.error}/${h.warning} | \`${formatSigned(h.delta)}\` | **${h.affection} / 100** | \`${h.routeStatus}\` | ${escapeTableCell(h.eventLabel)} |`
+              `| ${idx + 1} | \`${h.sha}\` ${escapeTableCell(h.subject)} | ${h.critical}/${h.error}/${h.warning} | \`${formatSigned(h.delta)}\` | **${h.affection} / 100** | ${escapeTableCell(h.eventLabel)} |`
           ),
           "",
           "</details>",
@@ -114,14 +113,12 @@ export function renderPrReviewComment({
 
   const diaryLink =
     diaryIssueNumber && repoFullName
-      ? ` ／ **恋愛日誌:** [#${diaryIssueNumber}](https://github.com/${repoFullName}/issues/${diaryIssueNumber})`
+      ? ` / **恋愛日誌:** [#${diaryIssueNumber}](https://github.com/${repoFullName}/issues/${diaryIssueNumber})`
       : "";
 
   const lines = [
-    `### Love Sim Code Review — ${ASUKA_PROFILE.name}`,
-    `**${ASUKA_PROFILE.affiliation}** ／ **Season ${nextState.season} / Chapter ${chapter.number}**「${chapter.title}」`,
-    `**ルート判定:** \`${affectionResult.routeStatus}\` ／ **好感度:** ${formatAffectionTransition(affectionResult.previousAffection, nextState.affection, affectionResult.delta)}・${affectionResult.phaseLabel}`,
-    `**対象コミット:** \`${gitContext.shortSha}\` ／ **Lint (${lintResult.source}):** Critical \`${lintResult.counts.critical}\` ・ Error \`${lintResult.counts.error}\` ・ Warning \`${lintResult.counts.warning}\`${diaryLink}`,
+    `### Love Sim Code Review : ${ASUKA_PROFILE.name}`,
+    `**好感度:** ${formatAffectionTransition(affectionResult.previousAffection, nextState.affection, affectionResult.delta)}・${affectionResult.phaseLabel} / **対象コミット:** \`${gitContext.shortSha}\` / **Lint (${lintResult.source}):** Critical \`${lintResult.counts.critical}\` ・ Error \`${lintResult.counts.error}\` ・ Warning \`${lintResult.counts.warning}\`${diaryLink}`,
     "",
     `#### ${narrative.scene_title}`,
     `*${narrative.stage_direction}*`,
@@ -175,8 +172,6 @@ export function renderPrReviewComment({
 }
 
 export function renderDiaryIssueBody(state) {
-  const chapter =
-    CHAPTERS.find((c) => c.number === state.chapter) || CHAPTERS[0];
   const score = typeof state.affection === "number" ? state.affection : 40;
   const phaseLabel = getAffectionPhaseLabel(getAffectionPhase(score));
 
@@ -191,7 +186,7 @@ export function renderDiaryIssueBody(state) {
       ? state.recentMemories
           .map(
             (m) =>
-              `- \`${m.sha}\` **${m.eventLabel}**（好感度 **${m.affection} / 100** / \`${m.routeStatus}\`）`
+              `- \`${m.sha}\` **${m.eventLabel}**（好感度 **${m.affection} / 100**）`
           )
           .join("\n")
       : "- _まだエピソードの記録はありません_";
@@ -221,8 +216,7 @@ export function renderDiaryIssueBody(state) {
     "## ヒロイン・現在のステータス",
     `- **ヒロイン**: ${ASUKA_PROFILE.name}（${ASUKA_PROFILE.affiliation}）`,
     `- **好感度**: **${score} / 100**（${phaseLabel}）`,
-    `- **現在の章**: **Season ${state.season} / Chapter ${chapter.number}**「${chapter.title}」`,
-    `- **シーズン進捗**: **${state.commitsInSeason} / ${SEASON_LENGTH} コミット**（累計 ${state.totalCommits} コミット）`,
+    `- **進捗**: **${state.commitsInSeason} / ${SEASON_LENGTH} コミット**（Season ${state.season}・累計 ${state.totalCommits} コミット）`,
     `- **開発記録**: 連続 ${state.streakDays} 日 ／ 累計エラー解消 ${state.totalFixedErrors} 件 ／ Clean Commit ${state.cleanCommitCount} 回`,
     "",
     `## INIAD イベント回収図鑑（${unlockedSet.size} / ${INIAD_EVENT_CATALOG.length}）`,
@@ -252,8 +246,7 @@ export function renderDiaryEpisodeComment({
   prNumber,
   repoFullName,
 }) {
-  const { nextState, chapter, storyEvent, ending, rolledOverNewSeason } =
-    storyResult;
+  const { nextState, ending, rolledOverNewSeason } = storyResult;
 
   const commitRef = repoFullName
     ? `[\`${gitContext.shortSha}\`](https://github.com/${repoFullName}/commit/${gitContext.headSha})`
@@ -267,10 +260,8 @@ export function renderDiaryEpisodeComment({
       : "`main` push";
 
   const lines = [
-    `### Season ${nextState.season} - Ep.${nextState.commitsInSeason}｜${narrative.scene_title}`,
-    `**ヒロイン:** ${ASUKA_PROFILE.name} ／ **契機:** ${sourceTag}（${commitRef}）`,
-    `**イベント:** ${storyEvent.label} ／ **Chapter ${chapter.number}:** ${chapter.title}`,
-    `**好感度:** ${formatAffectionTransition(affectionResult.previousAffection, nextState.affection, affectionResult.delta)} ／ **ルート:** \`${affectionResult.routeStatus}\` ／ **Lint:** C:\`${lintResult.counts.critical}\` E:\`${lintResult.counts.error}\` W:\`${lintResult.counts.warning}\``,
+    `### Ep.${nextState.commitsInSeason} : ${narrative.scene_title}`,
+    `**好感度:** ${formatAffectionTransition(affectionResult.previousAffection, nextState.affection, affectionResult.delta)}・${affectionResult.phaseLabel} / **契機:** ${sourceTag}（${commitRef}） / **Lint:** C:\`${lintResult.counts.critical}\` E:\`${lintResult.counts.error}\` W:\`${lintResult.counts.warning}\``,
   ];
 
   if (rolledOverNewSeason) {

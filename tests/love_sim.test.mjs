@@ -477,6 +477,8 @@ test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and
   assert.match(sysPrompt, /糖朝カフェ/);
   assert.match(sysPrompt, /油淋鶏/);
   assert.match(sysPrompt, /2食/);
+  assert.match(sysPrompt, /WELLB/);
+  assert.match(sysPrompt, /20時で閉館/);
   assert.match(sysPrompt, /カッコ書きの解説は絶対に付けない/);
   assert.match(sysPrompt, /ESLint は未実行/);
 
@@ -509,8 +511,11 @@ test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and
     diaryIssueNumber: 3,
     repoFullName: "owner/repo",
   });
+  assert.match(prComment, /### Love Sim Code Review : 藤堂 明日香（とうどう あすか）/);
   assert.match(prComment, /`40 → 52 \/ 100`/);
   assert.match(prComment, /生協で焼きそば/);
+  assert.doesNotMatch(prComment, /ルート判定:/);
+  assert.doesNotMatch(prComment, /Chapter \d/);
   assert.doesNotMatch(prComment, /[█░]/);
 
   const episodeComment = renderDiaryEpisodeComment({
@@ -524,5 +529,7 @@ test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and
     prNumber: "7",
     repoFullName: "owner/repo",
   });
-  assert.match(episodeComment, /藤堂 明日香/);
+  assert.match(episodeComment, /Ep\.1/);
+  assert.doesNotMatch(episodeComment, /ルート:/);
+  assert.doesNotMatch(episodeComment, /Chapter \d/);
 });
