@@ -21,3 +21,4 @@ Thumbs.db
 # ビルド・テスト成果物
 dist/
 coverage/
+eslint-report.json

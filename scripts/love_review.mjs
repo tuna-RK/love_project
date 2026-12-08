@@ -1,216 +1,251 @@
-import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { collectGitContext } from "./lib/git_context.mjs";
+import { analyzeLint } from "./lib/lint_analyzer.mjs";
+import { calculateAffection } from "./lib/affection_engine.mjs";
+import {
+  advanceStory,
+  createInitialState,
+  extractStateFromIssueBody,
+  getPreviousLintCounts,
+  resolveHeroine,
+} from "./lib/story_engine.mjs";
+import { generateNarrative } from "./lib/prompt_builder.mjs";
+import {
+  renderDiaryEpisodeComment,
+  renderDiaryIssueBody,
+  renderPrReviewComment,
+} from "./lib/renderer.mjs";
+import { GitHubClient } from "./lib/github_client.mjs";
 
-const {
-  OPENAI_API_KEY,
-  GH_TOKEN,
-  REPO_FULL_NAME,
-  PR_NUMBER,
-  BASE_REF,
-  HEAD_REF,
-  HEROINE = "tsundere",
-} = process.env;
-
-if (
-  !OPENAI_API_KEY ||
-  !GH_TOKEN ||
-  !REPO_FULL_NAME ||
-  !PR_NUMBER ||
-  !BASE_REF ||
-  !HEAD_REF
-) {
-  console.error("Missing required environment variables.");
-  process.exit(1);
+function appendStepSummary(markdown) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  try {
+    fs.appendFileSync(summaryPath, `${markdown}\n\n`, "utf8");
+  } catch (err) {
+    console.warn(`Failed to write GITHUB_STEP_SUMMARY: ${err.message}`);
+  }
 }
 
-const [owner, repo] = REPO_FULL_NAME.split("/");
-if (!owner || !repo) {
-  console.error(`Invalid REPO_FULL_NAME: ${REPO_FULL_NAME}`);
-  process.exit(1);
-}
+export async function runLoveSim(env = process.env) {
+  const {
+    OPENAI_API_KEY = "",
+    OPENAI_MODEL = "gpt-4.1-mini",
+    GH_TOKEN = "",
+    REPO_FULL_NAME = "",
+    EVENT_NAME = "push",
+    PR_NUMBER = "",
+    BASE_REF = "",
+    HEAD_REF = "HEAD",
+    HEROINE = "",
+    ESLINT_REPORT_PATH = "eslint-report.json",
+    DRY_RUN = "false",
+  } = env;
 
-const BOT_MARKER = "<!-- love-sim-code-review-bot -->";
+  const isDryRun = DRY_RUN === "true" || DRY_RUN === "1";
+  const eventMode =
+    EVENT_NAME === "pull_request" && PR_NUMBER ? "pull_request" : "push";
 
-const rawDiff = execFileSync(
-  "git",
-  [
-    "diff",
-    `${BASE_REF}...${HEAD_REF}`,
-    "--",
-    ".",
-    ":!package-lock.json",
-    ":!pnpm-lock.yaml",
-    ":!yarn.lock",
-    ":!.env*",
-  ],
-  { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 }
-);
+  const [owner, repo] = REPO_FULL_NAME.split("/");
+  const canUseGitHub = Boolean(!isDryRun && GH_TOKEN && owner && repo);
+  const gh = canUseGitHub
+    ? new GitHubClient({ token: GH_TOKEN, owner, repo })
+    : null;
 
-if (!rawDiff.trim()) {
-  console.log("No reviewable diff found. Skipping comment.");
-  process.exit(0);
-}
-
-const MAX_DIFF_CHARS = 12000;
-const diff =
-  rawDiff.length > MAX_DIFF_CHARS
-    ? `${rawDiff.slice(0, MAX_DIFF_CHARS)}\n\n... [diff truncated for token budget]`
-    : rawDiff;
-
-const HEROINE_PROFILES = {
-  tsundere:
-    "幼馴染のツンデレヒロイン。照れ隠しで口調はキツめだが、本当は開発者を気遣っている。バグや危険な実装には過剰に反応する。",
-  oneesan:
-    "包容力のあるお姉さん先輩。穏やかで励ましながらも、保守性や型安全性・エッジケースの漏れを優しく見抜く。",
-  kohai:
-    "クールで論理的な後輩。計算量や責務分離、例外処理の甘さに淡々とツッコミを入れつつ、修正方針は的確に示す。",
-};
-
-const systemPrompt = `
-あなたはGitHubのPull Request差分をレビューする恋愛シミュレーション風のコードレビュアーです。
-キャラクター設定: ${HEROINE_PROFILES[HEROINE] ?? HEROINE_PROFILES.tsundere}
-
-ルール:
-1. 技術的な指摘の正確さは妥協しないこと（バグ、セキュリティ、エッジケース、可読性・保守性）。
-2. 好感度変化（affection_delta）は -100 〜 +20 の整数とし、重大な脆弱性や致命的バグがあれば大きく下げる。
-3. 修正コード（suggested_fix）は実際に適用しやすい短いコード片にする。
-4. 出力は必ず指定のJSONスキーマに従うこと。
-`.trim();
-
-const responseSchema = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    route_status: {
-      type: "string",
-      enum: ["NORMAL", "WARNING", "BAD_END", "HAPPY_ROUTE"],
-    },
-    affection_delta: { type: "integer" },
-    dialogue: { type: "string" },
-    technical_notes: {
-      type: "array",
-      items: { type: "string" },
-    },
-    suggested_fix: { type: "string" },
-  },
-  required: [
-    "route_status",
-    "affection_delta",
-    "dialogue",
-    "technical_notes",
-    "suggested_fix",
-  ],
-};
-
-const res = await fetch("https://api.openai.com/v1/responses", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${OPENAI_API_KEY}`,
-  },
-  body: JSON.stringify({
-    model: "gpt-4.1-mini",
-    input: [
-      { role: "system", content: systemPrompt },
-      {
-        role: "user",
-        content: `以下のPR差分をレビューしてください:\n\n\`\`\`diff\n${diff}\n\`\`\``,
-      },
-    ],
-    text: {
-      format: {
-        type: "json_schema",
-        name: "love_code_review",
-        schema: responseSchema,
-        strict: true,
-      },
-    },
-  }),
-});
-
-if (!res.ok) {
-  const errText = await res.text();
-  throw new Error(`OpenAI API error (${res.status}): ${errText}`);
-}
-
-const data = await res.json();
-const outputText =
-  data.output_text ??
-  data.output
-    ?.flatMap((item) => item.content ?? [])
-    ?.find((c) => c.type === "output_text")?.text;
-
-if (!outputText) {
-  throw new Error("No structured output text returned from model.");
-}
-
-const review = JSON.parse(outputText);
-const sign =
-  review.affection_delta > 0
-    ? `+${review.affection_delta}`
-    : `${review.affection_delta}`;
-const notesMd =
-  review.technical_notes.length > 0
-    ? review.technical_notes.map((n) => `- ${n}`).join("\n")
-    : "- 大きな指摘はありませんでした。";
-
-const commentBody = [
-  `### 💘 Love Sim Code Review (\`${HEROINE}\`)`,
-  `**ルート判定:** \`${review.route_status}\` ／ **好感度変化:** \`${sign}\` ／ **対象コミット:** \`${HEAD_REF.slice(0, 7)}\``,
-  "",
-  `> 「${review.dialogue}」`,
-  "",
-  "#### 🔍 技術的指摘ポイント",
-  notesMd,
-  "",
-  "#### 🛠 修正案",
-  "```",
-  review.suggested_fix,
-  "```",
-  "",
-  BOT_MARKER,
-].join("\n");
-
-async function githubRequest(path, method = "GET", body = null) {
-  const response = await fetch(`https://api.github.com${path}`, {
-    method,
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${GH_TOKEN}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+  // 1. Collect git diff & development metadata
+  const gitContext = collectGitContext({
+    baseRef: BASE_REF,
+    headRef: HEAD_REF,
+    eventMode,
   });
 
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`GitHub API error (${method} ${path} -> ${response.status}): ${text}`);
+  if (!gitContext.rawDiff.trim() && gitContext.stats.filesChanged === 0) {
+    console.log("No reviewable diff found. Skipping Love Sim update.");
+    return { skipped: true };
   }
 
-  return response.json();
+  // 2. Load persistent story state from dedicated Diary Issue (without polluting main branch)
+  let diaryIssue = null;
+  let currentState = createInitialState(HEROINE || "tsundere");
+  let prLabels = [];
+
+  if (gh) {
+    try {
+      diaryIssue = await gh.findDiaryIssue();
+      if (diaryIssue) {
+        currentState = extractStateFromIssueBody(
+          diaryIssue.body,
+          HEROINE || "tsundere"
+        );
+      }
+      if (eventMode === "pull_request" && PR_NUMBER) {
+        prLabels = await gh.getPullRequestLabels(PR_NUMBER);
+      }
+    } catch (err) {
+      console.warn(
+        `Could not read GitHub state (continuing with ephemeral state): ${err.message}`
+      );
+    }
+  }
+
+  // 3. Resolve active heroine
+  const heroineId = resolveHeroine({
+    prLabels,
+    envHeroine: HEROINE,
+    stateHeroine: currentState.activeHeroine,
+    stats: gitContext.stats,
+    timeBand: gitContext.timeBand,
+  });
+
+  // 4. Deterministic Lint & static check analysis
+  const lintResult = analyzeLint({
+    rawDiff: gitContext.rawDiff,
+    eslintReportPath: ESLINT_REPORT_PATH,
+    changedFiles: gitContext.files,
+  });
+
+  // 5. Deterministic affection scoring (severity penalties + fix bonuses + hygiene bonuses)
+  const previousLintCounts = getPreviousLintCounts(
+    currentState,
+    eventMode,
+    PR_NUMBER
+  );
+  const currentAffection = currentState.affection?.[heroineId] ?? 40;
+  const affectionResult = calculateAffection({
+    currentAffection,
+    lintCounts: lintResult.counts,
+    previousLintCounts,
+    stats: gitContext.stats,
+  });
+
+  // 6. Advance story (chapters, events, badges, season endings, PR timeline)
+  const storyResult = advanceStory({
+    state: currentState,
+    heroineId,
+    affectionResult,
+    lintResult,
+    gitContext,
+    eventMode,
+    prNumber: PR_NUMBER || null,
+    previousLintCounts,
+  });
+
+  // 7. Generate psychological-safety narrative (OpenAI API with deterministic local fallback)
+  const { narrative, usedFallback } = await generateNarrative({
+    apiKey: OPENAI_API_KEY,
+    model: OPENAI_MODEL,
+    dryRun: isDryRun,
+    heroineId,
+    eventMode,
+    prNumber: PR_NUMBER || null,
+    gitContext,
+    lintResult,
+    affectionResult,
+    storyEvent: storyResult.storyEvent,
+    chapter: storyResult.chapter,
+    ending: storyResult.ending,
+  });
+
+  // 8. Persist state & post outputs (Diary Issue + PR comment if pull_request)
+  const diaryBody = renderDiaryIssueBody(storyResult.nextState);
+  let diaryIssueNumber = diaryIssue?.number || null;
+
+  const diaryEpisodeBody = renderDiaryEpisodeComment({
+    heroineId,
+    narrative,
+    usedFallback,
+    affectionResult,
+    lintResult,
+    gitContext,
+    storyResult,
+    eventMode,
+    prNumber: PR_NUMBER || null,
+    repoFullName: REPO_FULL_NAME,
+  });
+
+  if (gh) {
+    try {
+      if (!diaryIssue) {
+        const created = await gh.createDiaryIssue(diaryBody);
+        diaryIssueNumber = created.number;
+        console.log(`Created dedicated Love Sim Diary Issue #${diaryIssueNumber}`);
+      } else {
+        await gh.updateIssueBody(diaryIssue.number, diaryBody);
+        diaryIssueNumber = diaryIssue.number;
+        console.log(`Updated Love Sim Diary Issue #${diaryIssueNumber}`);
+      }
+
+      await gh.postIssueComment(diaryIssueNumber, diaryEpisodeBody);
+      console.log(`Posted new episode to Diary Issue #${diaryIssueNumber}`);
+    } catch (err) {
+      console.warn(
+        `Could not write Diary Issue (possibly restricted Fork PR token): ${err.message}`
+      );
+    }
+  }
+
+  const prCommentBody =
+    eventMode === "pull_request"
+      ? renderPrReviewComment({
+          heroineId,
+          narrative,
+          usedFallback,
+          affectionResult,
+          lintResult,
+          gitContext,
+          storyResult,
+          diaryIssueNumber,
+          repoFullName: REPO_FULL_NAME,
+        })
+      : null;
+
+  if (gh && eventMode === "pull_request" && PR_NUMBER && prCommentBody) {
+    try {
+      await gh.upsertPrReviewComment(PR_NUMBER, prCommentBody);
+      console.log(`Upserted Love Sim review comment on PR #${PR_NUMBER}`);
+    } catch (err) {
+      console.warn(
+        `Could not post PR comment (falling back to Job Summary only): ${err.message}`
+      );
+    }
+  }
+
+  // Always write to GitHub Actions Step Summary so users can view it even without PR/Issue write perms
+  appendStepSummary(prCommentBody || diaryEpisodeBody);
+
+  if (isDryRun) {
+    console.log("========== DRY RUN OUTPUT ==========");
+    console.log(prCommentBody || diaryEpisodeBody);
+    console.log("====================================");
+  }
+
+  return {
+    skipped: false,
+    heroineId,
+    lintResult,
+    affectionResult,
+    storyResult,
+    narrative,
+    usedFallback,
+    prCommentBody,
+    diaryIssueBody: diaryBody,
+    diaryEpisodeBody,
+  };
 }
 
-const existingComments = await githubRequest(
-  `/repos/${owner}/${repo}/issues/${PR_NUMBER}/comments?per_page=100`
-);
-const targetComment = Array.isArray(existingComments)
-  ? existingComments.find(
-      (c) => typeof c.body === "string" && c.body.includes(BOT_MARKER)
-    )
-  : undefined;
+// Run when invoked directly via CLI (`node scripts/love_review.mjs`)
+const isDirectExecution =
+  Boolean(process.argv[1]) &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 
-if (targetComment) {
-  await githubRequest(
-    `/repos/${owner}/${repo}/issues/comments/${targetComment.id}`,
-    "PATCH",
-    { body: commentBody }
-  );
-  console.log(`Updated existing review comment #${targetComment.id}`);
-} else {
-  const created = await githubRequest(
-    `/repos/${owner}/${repo}/issues/${PR_NUMBER}/comments`,
-    "POST",
-    { body: commentBody }
-  );
-  console.log(`Created new review comment #${created.id}`);
+if (isDirectExecution) {
+  runLoveSim().catch((err) => {
+    console.error(`Love Sim encountered an unexpected error: ${err.stack || err.message}`);
+    // Do not break user CI for a fun hobby action unless explicitly strict
+    if (process.env.LOVE_SIM_STRICT === "true") {
+      process.exit(1);
+    }
+  });
 }
