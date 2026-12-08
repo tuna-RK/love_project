@@ -171,7 +171,7 @@ export function renderPrReviewComment({
   return lines.join("\n");
 }
 
-export function renderDiaryIssueBody(state) {
+export function renderDiaryIssueBody(state, { seasonLength = SEASON_LENGTH } = {}) {
   const score = typeof state.affection === "number" ? state.affection : 40;
   const phaseLabel = getAffectionPhaseLabel(getAffectionPhase(score));
 
@@ -216,7 +216,7 @@ export function renderDiaryIssueBody(state) {
     "## ヒロイン・現在のステータス",
     `- **ヒロイン**: ${ASUKA_PROFILE.name}（${ASUKA_PROFILE.affiliation}）`,
     `- **好感度**: **${score} / 100**（${phaseLabel}）`,
-    `- **進捗**: **${state.commitsInSeason} / ${SEASON_LENGTH} コミット**（Season ${state.season}・累計 ${state.totalCommits} コミット）`,
+    `- **進捗**: **${state.commitsInSeason} / ${seasonLength} コミット**（Season ${state.season}・累計 ${state.totalCommits} コミット）`,
     `- **開発記録**: 連続 ${state.streakDays} 日 ／ 累計エラー解消 ${state.totalFixedErrors} 件 ／ Clean Commit ${state.cleanCommitCount} 回`,
     "",
     `## INIAD イベント回収図鑑（${unlockedSet.size} / ${INIAD_EVENT_CATALOG.length}）`,

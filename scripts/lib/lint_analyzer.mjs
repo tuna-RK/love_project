@@ -8,7 +8,7 @@ const SECURITY_ESLINT_RULES = new Set([
   "no-script-url",
 ]);
 
-const BUILTIN_RULES = [
+export const DEFAULT_BUILTIN_RULES = [
   {
     id: "builtin/hardcoded-secret",
     severity: "critical",
@@ -88,6 +88,7 @@ const BUILTIN_RULES = [
     severity: "warning",
     category: "deathmarch",
     regex: /(?::\s*any\b|\bas\s+any\b)/,
+    fileFilter: (file) => /\.tsx?$/i.test(file),
     message: "TypeScript の `any` 型が使用されています。より具体的な型を検討してください。",
   },
   {
@@ -152,8 +153,9 @@ export function parseAddedLinesFromDiff(rawDiff) {
   return entries;
 }
 
-export function runBuiltinChecks(rawDiff) {
+export function runBuiltinChecks(rawDiff, { extraRules = [] } = {}) {
   const addedLines = parseAddedLinesFromDiff(rawDiff);
+  const rules = [...DEFAULT_BUILTIN_RULES, ...extraRules];
   const findings = [];
 
   for (const entry of addedLines) {
@@ -163,8 +165,7 @@ export function runBuiltinChecks(rawDiff) {
     const isTestOrDoc = TEST_OR_DOC_PATH_PATTERNS.some((p) => p.test(entry.file));
     const isCliScript = CLI_SCRIPT_PATH_PATTERNS.some((p) => p.test(entry.file));
 
-    for (const rule of BUILTIN_RULES) {
-      // In tests/docs, only guard against real leaked secrets or unresolved merge conflict markers
+    for (const rule of rules) {
       if (
         isTestOrDoc &&
         rule.id !== "builtin/hardcoded-secret" &&
@@ -175,14 +176,16 @@ export function runBuiltinChecks(rawDiff) {
       if (isCliScript && rule.id === "builtin/console-log") {
         continue;
       }
-      if (rule.id === "builtin/any-type" && !/\.tsx?$/i.test(entry.file)) {
+      if (typeof rule.fileFilter === "function" && !rule.fileFilter(entry.file)) {
         continue;
       }
-      if (rule.regex.test(entry.text)) {
+      const regex =
+        rule.regex instanceof RegExp ? rule.regex : new RegExp(rule.regex);
+      if (regex.test(entry.text)) {
         findings.push({
           source: "builtin",
-          severity: rule.severity,
-          category: rule.category,
+          severity: rule.severity || "warning",
+          category: rule.category || "general",
           ruleId: rule.id,
           file: entry.file,
           line: entry.line,
@@ -191,7 +194,6 @@ export function runBuiltinChecks(rawDiff) {
       }
     }
 
-    // Long line warning (ignore string-heavy templates and tests/docs)
     const trimmed = entry.text.trim();
     const isStringOrCommentLine =
       /^["'`]/.test(trimmed) || /^\/\//.test(trimmed) || /^\*/.test(trimmed);
@@ -211,23 +213,26 @@ export function runBuiltinChecks(rawDiff) {
   return findings;
 }
 
+function toRepoRelativePath(absOrRelPath, cwd) {
+  if (!absOrRelPath) return "unknown";
+  if (!path.isAbsolute(absOrRelPath)) {
+    return absOrRelPath.split(path.sep).join("/");
+  }
+  return path.relative(cwd, absOrRelPath).split(path.sep).join("/");
+}
+
 export function parseEslintReport(
   reportJson,
   { cwd = process.cwd(), changedFiles = null } = {}
 ) {
   if (!Array.isArray(reportJson)) return [];
-
   const changedSet = changedFiles
     ? new Set(changedFiles.map((f) => f.path || f))
     : null;
   const findings = [];
 
   for (const fileResult of reportJson) {
-    const absPath = fileResult.filePath || "";
-    const relPath = absPath
-      ? path.relative(cwd, absPath).split(path.sep).join("/")
-      : "unknown";
-
+    const relPath = toRepoRelativePath(fileResult.filePath, cwd);
     if (changedSet && changedSet.size > 0 && !changedSet.has(relPath)) {
       continue;
     }
@@ -251,6 +256,8 @@ export function parseEslintReport(
         category = "deathmarch";
       } else if (ruleId === "no-warning-comments") {
         category = "deadline";
+      } else if (ruleId === "import/no-cycle") {
+        category = "dependency";
       }
 
       findings.push({
@@ -268,37 +275,152 @@ export function parseEslintReport(
   return findings;
 }
 
+export function parseRuffReport(
+  reportJson,
+  { cwd = process.cwd(), changedFiles = null } = {}
+) {
+  if (!Array.isArray(reportJson)) return [];
+  const changedSet = changedFiles
+    ? new Set(changedFiles.map((f) => f.path || f))
+    : null;
+  const findings = [];
+
+  for (const item of reportJson) {
+    const relPath = toRepoRelativePath(item.filename, cwd);
+    if (changedSet && changedSet.size > 0 && !changedSet.has(relPath)) {
+      continue;
+    }
+
+    const code = item.code || "ruff/lint";
+    let severity = "warning";
+    let category = "general";
+    if (code.startsWith("S")) {
+      severity = "critical";
+      category = "security";
+    } else if (code.startsWith("E9") || code.startsWith("F") || code === "B006") {
+      severity = "error";
+    }
+
+    findings.push({
+      source: "ruff",
+      severity,
+      category,
+      ruleId: `ruff/${code}`,
+      file: relPath,
+      line: item.location?.row || 1,
+      message: item.message || `Ruff violation (${code})`,
+    });
+  }
+
+  return findings;
+}
+
+export function parseBiomeReport(
+  reportJson,
+  { cwd = process.cwd(), changedFiles = null } = {}
+) {
+  const diagnostics = Array.isArray(reportJson?.diagnostics)
+    ? reportJson.diagnostics
+    : [];
+  const changedSet = changedFiles
+    ? new Set(changedFiles.map((f) => f.path || f))
+    : null;
+  const findings = [];
+
+  for (const diag of diagnostics) {
+    const rawPath = diag.location?.path?.file || diag.location?.path || "";
+    const relPath = toRepoRelativePath(rawPath, cwd);
+    if (changedSet && changedSet.size > 0 && !changedSet.has(relPath)) {
+      continue;
+    }
+
+    const ruleId = diag.category || "biome/lint";
+    let severity = diag.severity === "error" || diag.severity === "fatal" ? "error" : "warning";
+    let category = "general";
+    if (ruleId.includes("security") || ruleId.includes("noDangerouslySetInnerHtml")) {
+      severity = "critical";
+      category = "security";
+    } else if (ruleId.includes("noExplicitAny")) {
+      category = "deathmarch";
+    }
+
+    findings.push({
+      source: "biome",
+      severity,
+      category,
+      ruleId,
+      file: relPath,
+      line: diag.location?.span?.[0] || 1,
+      message: diag.description || diag.message || "Biome diagnostic",
+    });
+  }
+
+  return findings;
+}
+
+// Extensible adapter registry so new linters can be registered without modifying core logic
+const LINT_ADAPTERS = new Map([
+  ["eslint", parseEslintReport],
+  ["ruff", parseRuffReport],
+  ["biome", parseBiomeReport],
+]);
+
+export function registerLintAdapter(name, parserFn) {
+  if (!name || typeof parserFn !== "function") {
+    throw new Error("Lint adapter requires a name and parser function.");
+  }
+  LINT_ADAPTERS.set(name, parserFn);
+}
+
+export function getRegisteredLintAdapters() {
+  return Array.from(LINT_ADAPTERS.keys());
+}
+
 export function analyzeLint({
   rawDiff = "",
   eslintReportPath = "",
+  reports = {},
   changedFiles = null,
+  extraRules = [],
   cwd = process.cwd(),
 } = {}) {
-  let eslintFindings = [];
-  let hasEslintReport = false;
+  const reportPaths = {
+    ...(eslintReportPath ? { eslint: eslintReportPath } : {}),
+    ...reports,
+  };
 
-  if (eslintReportPath && fs.existsSync(eslintReportPath)) {
+  const externalFindings = [];
+  const activeAdapters = [];
+
+  for (const [adapterName, reportPath] of Object.entries(reportPaths)) {
+    if (!reportPath || !fs.existsSync(reportPath)) continue;
+    const parser = LINT_ADAPTERS.get(adapterName);
+    if (!parser) {
+      console.warn(`No lint adapter registered for "${adapterName}".`);
+      continue;
+    }
     try {
-      const content = fs.readFileSync(eslintReportPath, "utf8");
+      const content = fs.readFileSync(reportPath, "utf8");
       const parsed = JSON.parse(content);
-      eslintFindings = parseEslintReport(parsed, { cwd, changedFiles });
-      hasEslintReport = true;
+      const items = parser(parsed, { cwd, changedFiles });
+      externalFindings.push(...items);
+      activeAdapters.push(adapterName);
     } catch (err) {
       console.warn(
-        `Failed to parse ESLint report at ${eslintReportPath}: ${err.message}`
+        `Failed to parse ${adapterName} report at ${reportPath}: ${err.message}`
       );
     }
   }
 
-  const builtinFindings = runBuiltinChecks(rawDiff);
+  const builtinFindings = runBuiltinChecks(rawDiff, { extraRules });
 
   const seen = new Set();
   const eslintLineRules = new Set(
-    eslintFindings.map((f) => `${f.file}:${f.line}:${f.ruleId}`)
+    externalFindings.map((f) => `${f.file}:${f.line}:${f.ruleId}`)
   );
   const combined = [];
 
-  for (const finding of [...eslintFindings, ...builtinFindings]) {
+  for (const finding of [...externalFindings, ...builtinFindings]) {
     if (
       finding.source === "builtin" &&
       ((finding.ruleId === "builtin/console-log" &&
@@ -353,15 +475,23 @@ export function analyzeLint({
           f.ruleId === "builtin/deep-relative-import" ||
           f.category === "dependency" ||
           f.ruleId === "import/no-cycle"
-      ) || (changedFileCount >= 5 && distinctDirs.size >= 4 && counts.warning >= 2),
+      ) ||
+      (changedFileCount >= 5 && distinctDirs.size >= 4 && counts.warning >= 2),
     hasTodoComment: combined.some(
       (f) => f.ruleId === "builtin/todo-fixme" || f.category === "deadline"
     ),
   };
 
+  const sourceLabel =
+    activeAdapters.length > 0
+      ? `${activeAdapters.join("+")}+builtin`
+      : "builtin";
+
   return {
-    source: hasEslintReport ? "eslint+builtin" : "builtin",
-    hasEslintReport,
+    source: sourceLabel,
+    activeAdapters,
+    hasEslintReport: activeAdapters.includes("eslint"),
+    hasExternalLinter: activeAdapters.length > 0,
     counts,
     signals,
     totalFindings: combined.length,

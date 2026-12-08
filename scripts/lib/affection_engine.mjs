@@ -2,8 +2,28 @@ export const AFFECTION_MIN = 0;
 export const AFFECTION_MAX = 100;
 export const DEFAULT_INITIAL_AFFECTION = 40;
 
-const DELTA_MIN = -50;
-const DELTA_MAX = 35;
+export const DEFAULT_SCORING_RULES = {
+  deltaMin: -50,
+  deltaMax: 35,
+  criticalPenalty: 35,
+  criticalPenaltyCap: 70,
+  errorPenalty: 12,
+  errorPenaltyCap: 36,
+  warningPenalty: 3,
+  warningPenaltyCap: 15,
+  fixCriticalBonus: 25,
+  fixCriticalBonusCap: 50,
+  fixErrorBonus: 15,
+  fixErrorBonusCap: 30,
+  fixWarningBonus: 4,
+  fixWarningBonusCap: 12,
+  cleanCommitBonus: 10,
+  errorFreeBonus: 3,
+  testBonus: 5,
+  refactorBonus: 4,
+  docsBonus: 2,
+  goodMessageBonus: 2,
+};
 
 export function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -34,7 +54,9 @@ export function calculateAffection({
   lintCounts = { critical: 0, error: 0, warning: 0 },
   previousLintCounts = null,
   stats = {},
+  rules: customRules = {},
 } = {}) {
+  const rules = { ...DEFAULT_SCORING_RULES, ...customRules };
   const breakdown = [];
   let rawDelta = 0;
 
@@ -44,7 +66,10 @@ export function calculateAffection({
 
   // 1. Lint severity penalties (deterministic)
   if (critical > 0) {
-    const penalty = -Math.min(70, critical * 35);
+    const penalty = -Math.min(
+      rules.criticalPenaltyCap,
+      critical * rules.criticalPenalty
+    );
     rawDelta += penalty;
     breakdown.push({
       reason: `Critical / Security 検出 (${critical}件)`,
@@ -52,7 +77,10 @@ export function calculateAffection({
     });
   }
   if (error > 0) {
-    const penalty = -Math.min(36, error * 12);
+    const penalty = -Math.min(
+      rules.errorPenaltyCap,
+      error * rules.errorPenalty
+    );
     rawDelta += penalty;
     breakdown.push({
       reason: `Lint Error 検出 (${error}件)`,
@@ -60,7 +88,10 @@ export function calculateAffection({
     });
   }
   if (warning > 0) {
-    const penalty = -Math.min(15, warning * 3);
+    const penalty = -Math.min(
+      rules.warningPenaltyCap,
+      warning * rules.warningPenalty
+    );
     rawDelta += penalty;
     breakdown.push({
       reason: `Lint Warning 検出 (${warning}件)`,
@@ -68,7 +99,7 @@ export function calculateAffection({
     });
   }
 
-  // 2. Fix / redemption bonus (core of psychological safety & positive reinforcement)
+  // 2. Fix / redemption bonus (positive reinforcement)
   let fixedCritical = 0;
   let fixedError = 0;
   let fixedWarning = 0;
@@ -79,7 +110,10 @@ export function calculateAffection({
     fixedWarning = Math.max(0, (previousLintCounts.warning || 0) - warning);
 
     if (fixedCritical > 0) {
-      const bonus = Math.min(50, fixedCritical * 25);
+      const bonus = Math.min(
+        rules.fixCriticalBonusCap,
+        fixedCritical * rules.fixCriticalBonus
+      );
       rawDelta += bonus;
       breakdown.push({
         reason: `Critical 問題の解消 (${fixedCritical}件)`,
@@ -87,7 +121,10 @@ export function calculateAffection({
       });
     }
     if (fixedError > 0) {
-      const bonus = Math.min(30, fixedError * 15);
+      const bonus = Math.min(
+        rules.fixErrorBonusCap,
+        fixedError * rules.fixErrorBonus
+      );
       rawDelta += bonus;
       breakdown.push({
         reason: `Lint Error の解消ボーナス (${fixedError}件)`,
@@ -95,7 +132,10 @@ export function calculateAffection({
       });
     }
     if (fixedWarning > 0) {
-      const bonus = Math.min(12, fixedWarning * 4);
+      const bonus = Math.min(
+        rules.fixWarningBonusCap,
+        fixedWarning * rules.fixWarningBonus
+      );
       rawDelta += bonus;
       breakdown.push({
         reason: `Lint Warning の解消ボーナス (${fixedWarning}件)`,
@@ -107,53 +147,57 @@ export function calculateAffection({
   // 3. Clean commit & engineering hygiene bonuses
   const isCleanCommit = critical === 0 && error === 0 && warning === 0;
   if (isCleanCommit) {
-    rawDelta += 10;
+    rawDelta += rules.cleanCommitBonus;
     breakdown.push({
       reason: "Clean Commit（Lint指摘ゼロ）",
-      delta: 10,
+      delta: rules.cleanCommitBonus,
     });
   } else if (critical === 0 && error === 0) {
-    rawDelta += 3;
+    rawDelta += rules.errorFreeBonus;
     breakdown.push({
       reason: "Error-free コミット",
-      delta: 3,
+      delta: rules.errorFreeBonus,
     });
   }
 
   if (stats.hasTests) {
-    rawDelta += 5;
+    rawDelta += rules.testBonus;
     breakdown.push({
       reason: "テストコードの追加・更新",
-      delta: 5,
+      delta: rules.testBonus,
     });
   }
 
   if (stats.isRefactor) {
-    rawDelta += 4;
+    rawDelta += rules.refactorBonus;
     breakdown.push({
       reason: "コード整理・リファクタリング（削除行 > 追加行）",
-      delta: 4,
+      delta: rules.refactorBonus,
     });
   }
 
   if (stats.hasDocs) {
-    rawDelta += 2;
+    rawDelta += rules.docsBonus;
     breakdown.push({
       reason: "ドキュメント整備",
-      delta: 2,
+      delta: rules.docsBonus,
     });
   }
 
   if (stats.isGoodCommitMessage) {
-    rawDelta += 2;
+    rawDelta += rules.goodMessageBonus;
     breakdown.push({
       reason: "丁寧なコミットメッセージ",
-      delta: 2,
+      delta: rules.goodMessageBonus,
     });
   }
 
-  const delta = clamp(rawDelta, DELTA_MIN, DELTA_MAX);
-  const nextAffection = clamp(currentAffection + delta, AFFECTION_MIN, AFFECTION_MAX);
+  const delta = clamp(rawDelta, rules.deltaMin, rules.deltaMax);
+  const nextAffection = clamp(
+    currentAffection + delta,
+    AFFECTION_MIN,
+    AFFECTION_MAX
+  );
   const actualDelta = nextAffection - currentAffection;
 
   let routeStatus = "NORMAL";

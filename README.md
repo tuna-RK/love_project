@@ -56,6 +56,39 @@ GitHub Actions (pull_request / push to main / workflow_dispatch)
 
 ---
 
+## 他リポジトリでの再利用（Reusable Workflow）
+
+他の趣味リポジトリでも、`.github/workflows/love-sim.yml` を置くだけで同じ仕組みを導入できます。
+
+```yaml
+name: Love Sim
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  love-sim:
+    uses: tuna-RK/love_project/.github/workflows/reusable-love-sim.yml@main
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+### カスタマイズ（`love-sim.config.json` / 変数）
+
+リポジトリルートに `love-sim.config.json` を置くと、シーズン長・初期好感度・スコア係数・独自 Lint ルール・LLM プロバイダー（`openai` / `github-models` / `openai-compatible`）を上書きできます。
+
+- **対応 Linter アダプター**: ESLint (`eslint-report.json`), Python Ruff (`ruff-report.json`), Biome (`biome-report.json`), 組み込み静的チェッカー（`registerLintAdapter()` で拡張可能）
+- **LLM なしでも動作**: `OPENAI_API_KEY` 未設定時はローカルフォールバックで動作します。`LOVE_SIM_LLM_PROVIDER=github-models` を指定すると `GITHUB_TOKEN` を使った GitHub Models API 経由でも生成できます。
+
+---
+
 ## ローカルでのテスト・ドライラン
 
 ```bash
