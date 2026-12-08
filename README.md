@@ -1,4 +1,4 @@
-# Love Sim Review & Commit Story — 藤堂 明日香（INIAD HUB-1 Edition）
+# Love Sim Review & Commit Story — 藤堂 明日香（INIAD Edition）
 
 PR のコードレビューや普段の `main` へのコミットが進むごとに、**Lint の重大度と連動した好感度システム**でストーリーが進展する恋愛シミュレーション風 GitHub Actions です。
 
@@ -16,8 +16,8 @@ PR のコードレビューや普段の `main` へのコミットが進むごと
 
 - **藤堂 明日香（とうどう あすか）**
 - **所属**: 東洋大学 情報連携学部（INIAD）
-- **舞台**: 赤羽台キャンパス（INIAD HUB-1・1食は20時まで、20時以降は23時まで開いている WELLB、深夜は Discord 通話）、2食、生協、糖朝カフェ（昼食の油淋鶏）、赤羽駅への坂道・吟風（帰り道のラーメン）
-- **人物造形**: HUB-1 でいつも PC を開いている、負けず嫌いで面倒見のいい同期。「情報連携」の精神を大事にしており、属人化したコードや型・ドキュメント不足を見ると放っておけないが、綺麗に直すと素直に褒めてデレてくれる。
+- **舞台**: 赤羽台キャンパス（INIAD・1食は20時まで、20時〜23時は WELLB、23時〜翌朝はすべて閉館済みのため自宅からの Discord 通話）、2食、生協、糖朝カフェ（昼食の油淋鶏）、赤羽駅への坂道・吟風（帰り道のラーメン）
+- **人物造形**: INIAD でいつも PC を開いている、負けず嫌いで面倒見のいい同期。「情報連携」の精神を大事にしており、属人化したコードや型・ドキュメント不足を見ると放っておけないが、綺麗に直すと素直に褒めてデレてくれる。
 
 ### 7 つの INIAD 専用イベント（イベント回収図鑑つき）
 
@@ -53,6 +53,39 @@ GitHub Actions (pull_request / push to main / workflow_dispatch)
             4層プロンプト（INIAD世界観＆明日香口調 / 心理的安全性ガードレール / 技術忠実性 / 直近記憶・イベント文脈）
             OpenAI Responses API（未設定時はローカルフォールバック）でセリフと修正案を生成
 ```
+
+---
+
+## 他リポジトリでの再利用（Reusable Workflow）
+
+他の趣味リポジトリでも、`.github/workflows/love-sim.yml` を置くだけで同じ仕組みを導入できます。
+
+```yaml
+name: Love Sim
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  love-sim:
+    uses: tuna-RK/love_project/.github/workflows/reusable-love-sim.yml@main
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+### カスタマイズ（`love-sim.config.json` / 変数）
+
+リポジトリルートに `love-sim.config.json` を置くと、シーズン長・初期好感度・スコア係数・独自 Lint ルール・LLM プロバイダー（`openai` / `github-models` / `openai-compatible`）を上書きできます。
+
+- **対応 Linter アダプター**: ESLint (`eslint-report.json`), Python Ruff (`ruff-report.json`), Biome (`biome-report.json`), 組み込み静的チェッカー（`registerLintAdapter()` で拡張可能）
+- **LLM なしでも動作**: `OPENAI_API_KEY` 未設定時はローカルフォールバックで動作します。`LOVE_SIM_LLM_PROVIDER=github-models` を指定すると `GITHUB_TOKEN` を使った GitHub Models API 経由でも生成できます。
 
 ---
 

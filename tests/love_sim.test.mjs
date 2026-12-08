@@ -4,15 +4,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { analyzeLint, parseAddedLinesFromDiff } from "../scripts/lib/lint_analyzer.mjs";
+import {
+  analyzeLint,
+  getRegisteredLintAdapters,
+  parseAddedLinesFromDiff,
+  registerLintAdapter,
+} from "../scripts/lib/lint_analyzer.mjs";
 import { calculateAffection } from "../scripts/lib/affection_engine.mjs";
+import { loadLoveSimConfig } from "../scripts/lib/config_loader.mjs";
 import {
   advanceStory,
   appendMemoryToState,
+  clearCustomStoryEventRules,
   createInitialState,
   extractStateFromIssueBody,
   getPreviousLintCounts,
   INIAD_EVENT_CATALOG,
+  registerStoryEventRule,
   SEASON_LENGTH,
 } from "../scripts/lib/story_engine.mjs";
 import {
@@ -280,6 +288,30 @@ test("story_engine triggers all 7 signature INIAD events for Asuka", () => {
     },
   });
   assert.equal(resCoop.storyEvent.id, "INIAD_COOP_BREAK_CHAT");
+
+  // 8. 深夜(late_night)の通常コミットでも確定で締切イベントにならず、内容に応じたイベントへ進む
+  const resLateNightSteady = advanceStory({
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 45,
+      lintCounts: { critical: 0, error: 0, warning: 0 },
+      stats: baseGit.stats,
+    }),
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 0 },
+      signals: {},
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: {
+      ...baseGit,
+      timeBand: "late_night",
+      jstHour: 3,
+      commitSubject: "chore: refine wording",
+      stats: { ...baseGit.stats, additions: 5, deletions: 2 },
+    },
+  });
+  assert.equal(resLateNightSteady.storyEvent.id, "INIAD_COOP_BREAK_CHAT");
 });
 
 test("story_engine migrates v2 state, tracks unlocked INIAD events, and rolls over season at commit 20", () => {
@@ -472,15 +504,26 @@ test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and
     ending: null,
     recentMemories: [],
     hasEslintReport: false,
+    gitContext,
   });
   assert.match(sysPrompt, /吟風/);
   assert.match(sysPrompt, /糖朝カフェ/);
   assert.match(sysPrompt, /油淋鶏/);
   assert.match(sysPrompt, /2食/);
-  assert.match(sysPrompt, /WELLB/);
-  assert.match(sysPrompt, /20時で閉館/);
   assert.match(sysPrompt, /カッコ書きの解説は絶対に付けない/);
-  assert.match(sysPrompt, /ESLint は未実行/);
+  assert.match(sysPrompt, /外部Linterは未実行/);
+
+  const lateNightPrompt = buildPsychologicalSafetySystemPrompt({
+    affectionResult,
+    storyEvent: storyResult.storyEvent,
+    chapter: storyResult.chapter,
+    ending: null,
+    recentMemories: [],
+    hasEslintReport: false,
+    gitContext: { ...gitContext, timeBand: "late_night", jstHour: 3 },
+  });
+  assert.match(lateNightPrompt, /各自の自宅（Discord通話中）/);
+  assert.match(lateNightPrompt, /深夜の外出・合流・閉館後施設にいる描写は絶対に書かない/);
 
   const userPrompt = buildUserPrompt({
     eventMode: "pull_request",
@@ -532,4 +575,134 @@ test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and
   assert.match(episodeComment, /Ep\.1/);
   assert.doesNotMatch(episodeComment, /ルート:/);
   assert.doesNotMatch(episodeComment, /Chapter \d/);
+});
+
+test("extensibility: supports Ruff/Biome/custom lint adapters, love-sim.config.json, and custom story event rules", () => {
+  assert.ok(getRegisteredLintAdapters().includes("eslint"));
+  assert.ok(getRegisteredLintAdapters().includes("ruff"));
+  assert.ok(getRegisteredLintAdapters().includes("biome"));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "love-sim-ext-"));
+  const ruffPath = path.join(tmpDir, "ruff-report.json");
+  const biomePath = path.join(tmpDir, "biome-report.json");
+  const customPath = path.join(tmpDir, "custom-report.json");
+  const configPath = path.join(tmpDir, "love-sim.config.json");
+
+  fs.writeFileSync(
+    ruffPath,
+    JSON.stringify([
+      {
+        filename: "app.py",
+        code: "S105",
+        location: { row: 10 },
+        message: "Possible hardcoded password",
+      },
+    ]),
+    "utf8"
+  );
+  fs.writeFileSync(
+    biomePath,
+    JSON.stringify({
+      diagnostics: [
+        {
+          category: "lint/suspicious/noExplicitAny",
+          severity: "warning",
+          location: { path: { file: "src/index.ts" }, span: [4] },
+          description: "Unexpected any.",
+        },
+      ],
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    customPath,
+    JSON.stringify([{ file: "src/index.ts", line: 1, message: "Custom check" }]),
+    "utf8"
+  );
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      seasonLength: 10,
+      initialAffection: 55,
+      scoringRules: { cleanCommitBonus: 15 },
+      extraLintRules: [
+        {
+          id: "custom/no-alert",
+          severity: "warning",
+          regex: "\\balert\\(",
+          message: "Avoid window.alert in production.",
+        },
+      ],
+      llm: { provider: "github-models", model: "gpt-4.1-mini" },
+    }),
+    "utf8"
+  );
+
+  registerLintAdapter("custom-tool", (json) =>
+    json.map((item) => ({
+      source: "custom-tool",
+      severity: "warning",
+      category: "general",
+      ruleId: "custom-tool/rule",
+      file: item.file,
+      line: item.line,
+      message: item.message,
+    }))
+  );
+
+  const cfg = loadLoveSimConfig({ cwd: tmpDir });
+  assert.equal(cfg.seasonLength, 10);
+  assert.equal(cfg.initialAffection, 55);
+  assert.equal(cfg.scoringRules.cleanCommitBonus, 15);
+  assert.equal(cfg.llm.provider, "github-models");
+
+  const lintResult = analyzeLint({
+    rawDiff: "diff --git a/src/index.ts b/src/index.ts\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1,0 +1,1 @@\n+alert('hi');\n",
+    reports: { ruff: ruffPath, biome: biomePath, "custom-tool": customPath },
+    extraRules: cfg.extraLintRules,
+    cwd: tmpDir,
+  });
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.equal(lintResult.counts.critical, 1); // ruff S105
+  assert.equal(lintResult.counts.warning, 3); // biome any + custom-tool + extraRule alert
+
+  registerStoryEventRule({
+    id: "CUSTOM_CIRCLE_EVENT",
+    match: (ctx) => ctx.gitContext.commitSubject.includes("[circle]"),
+    build: () => ({
+      id: "CUSTOM_CIRCLE_EVENT",
+      label: "サークル限定イベント",
+      situation: "アドベントカレンダー公開記念イベント",
+      sampleLine: "記事の公開おめでとう！",
+    }),
+  });
+
+  const aff = calculateAffection({
+    currentAffection: cfg.initialAffection,
+    lintCounts: { critical: 0, error: 0, warning: 0 },
+    rules: cfg.scoringRules,
+  });
+  assert.equal(aff.nextAffection, 70); // 55 + 15
+
+  const story = advanceStory({
+    state: createInitialState(cfg.initialAffection),
+    affectionResult: aff,
+    lintResult: { counts: { critical: 0, error: 0, warning: 0 }, signals: {}, findings: [] },
+    gitContext: {
+      headSha: "1111111",
+      shortSha: "1111111",
+      commitSubject: "[circle] publish advent post",
+      commitTimestamp: "2026-12-09T15:00:00+09:00",
+      timeBand: "daytime",
+      jstHour: 15,
+      stats: { additions: 5, deletions: 0 },
+    },
+    seasonLength: cfg.seasonLength,
+    initialAffection: cfg.initialAffection,
+  });
+  clearCustomStoryEventRules();
+
+  assert.equal(story.storyEvent.id, "CUSTOM_CIRCLE_EVENT");
 });

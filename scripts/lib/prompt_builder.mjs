@@ -36,6 +36,8 @@ export function buildPsychologicalSafetySystemPrompt({
   ending,
   recentMemories = [],
   hasEslintReport = false,
+  lintResult = null,
+  gitContext = {},
 }) {
   const phaseTone =
     ASUKA_PROFILE.phaseTones[affectionResult.phase] ||
@@ -59,9 +61,30 @@ export function buildPsychologicalSafetySystemPrompt({
           .join("\n")
       : "  - まだ過去の記録はありません（今回が最初の出会い）。";
 
-  const lintSourceRule = hasEslintReport
-    ? "今回は ESLint レポートと組み込み静的チェックの両方が実行されている。"
-    : "今回は ESLint は未実行で、組み込み静的チェッカー（builtin）のみが実行されている。『ESLintが通った』等の事実でない記述は絶対に書かないこと。";
+  const activeAdapters = Array.isArray(lintResult?.activeAdapters)
+    ? lintResult.activeAdapters
+    : hasEslintReport
+      ? ["eslint"]
+      : [];
+  const lintSourceRule =
+    activeAdapters.length > 0
+      ? `今回は外部Linter（${activeAdapters.join(", ")}）と組み込み静的チェックが実行されている。`
+      : "今回は ESLint 等の外部Linterは未実行で、組み込み静的チェッカー（builtin）のみが実行されている。『ESLintが通った』等の事実でない記述は絶対に書かないこと。";
+
+  const timeBand = gitContext.timeBand || "daytime";
+  const jstHour = gitContext.jstHour ?? 14;
+  let timePlaceRule =
+    "現在時刻は日中・開館中（INIAD・1食・2食・生協・糖朝カフェが利用可能）。夕方以降なら帰り道の坂道や吟風に誘っても自然。";
+  if (timeBand === "late_night") {
+    timePlaceRule =
+      "現在時刻は深夜（23時〜翌朝・late_night）。INIAD・1食・WELLBすべて閉館済みのため、現在地は必ず『各自の自宅（Discord通話中）』に固定すること。『今すぐ赤羽駅まで一緒に帰ろう』『今から吟風/糖朝カフェ/生協/WELLBに行く』など深夜の外出・合流・閉館後施設にいる描写は絶対に書かない（吟風や糖朝カフェに触れるなら『今度学校で会った日の帰りに』『明日の昼に』と未来の予定として話すこと）。";
+  } else if (timeBand === "evening" && jstHour >= 20) {
+    timePlaceRule =
+      "現在時刻は20時〜22時台。INIADと1食は20時で閉館したため、現在地は『23時まで開いているWELLBへ移動して作業中』または『WELLBからの帰り道』。";
+  } else if (timeBand === "evening") {
+    timePlaceRule =
+      "現在時刻は夕方（18〜19時台）。INIADや1食で作業中、または帰りに赤羽駅への坂道・吟風に寄れる時間帯。";
+  }
 
   return `
 あなたは、Linter・コードレビューによる開発者のメンタル消耗を防ぎながら、コミットごとに物語が進む「心理的安全性重視の恋愛シミュレーション型レビュアー」です。
@@ -76,8 +99,8 @@ export function buildPsychologicalSafetySystemPrompt({
 ${catchphrasesBlock}
 - INIAD 固有名詞・特徴（会話やト書きに自然に織り込むこと）:
 ${localTermsBlock}
-- 固有名詞の表記ルール（厳守）: INIAD 生同士の自然な会話なので、「2食（2階食堂）」「吟風（ラーメン屋）」「WELLB（〜）」のようなカッコ書きの解説は絶対に付けないこと。
-- 施設の時間帯ルール（厳守）: INIAD（HUB-1）と1食は20時で閉館するため、「深夜のHUB-1」は絶対に書かないこと。20時〜23時は「1食が閉まったからWELLBへ移動して作業」、23時以降〜朝（late_night）は「Discord通話で作業」というリアルなシチュエーションにすること。
+- 固有名詞の表記ルール（厳守）: INIAD 生同士の自然な会話なので、「2食（2階食堂）」「吟風（ラーメン屋）」「WELLB（〜）」のようなカッコ書きの解説は絶対に付けないこと。また、INIAD生は建物のことを「HUB-1」とは呼ばないので必ず「INIAD」と呼ぶこと。
+- 施設の時間帯・整合性ルール（厳守）: ${timePlaceRule}
 - 現在の好感度: ${affectionResult.previousAffection} → ${affectionResult.nextAffection} / 100（フェーズ: ${affectionResult.phaseLabel} / 内部ルート状態: ${affectionResult.routeStatus} ※ルート名自体はメタ用語なのでセリフに出さず、態度や雰囲気で伝えること）
 - 今回のトーン指針: ${phaseTone}
 
@@ -146,8 +169,8 @@ export function buildUserPrompt({
     ? `- 前回からの解消数: Critical ${affectionResult.fixedCounts.critical}, Error ${affectionResult.fixedCounts.error}, Warning ${affectionResult.fixedCounts.warning}`
     : "- 前回比較: 初回コミットのため比較対象なし（前回から変わっていない等の表現は書かないこと）";
 
-  const engineNote = lintResult.hasEslintReport
-    ? "ESLint JSON レポート + 組み込み静的チェッカー"
+  const engineNote = lintResult.hasExternalLinter
+    ? `外部Linter (${lintResult.activeAdapters.join("+")}) + 組み込み静的チェッカー`
     : "組み込み静的チェッカーのみ（ESLint 未実行）";
 
   return [
@@ -238,7 +261,10 @@ export function buildFallbackNarrative({
 
   const asukaBank = {
     SECURITY_INCIDENT_BAD_END: {
-      stage: "HUB-1 の作業席から思わず立ち上がり、青ざめた顔で画面を指さす。",
+      stage:
+        gitContext.timeBand === "late_night"
+          ? "深夜の Discord 通話で画面共有を見ながら、青ざめた声で画面の行を指摘する。"
+          : "INIAD の作業席から思わず立ち上がり、青ざめた顔で画面を指さす。",
       dialogue:
         "……信じられない。こんなセキュリティリスクをそのままプッシュするなんて、情報連携学部の学生として恥ずかしくないの！？ 本番環境が乗っ取られる前に、私たちの関係も強制終了だから……！ 今すぐ直して挽回しなさいよね。",
       cheer:
@@ -271,11 +297,18 @@ export function buildFallbackNarrative({
         "……べ、別にあなたのコードが心配で夜遅くまで起きてたわけじゃないんだから！ 残りの整理も無理しない範囲でね。",
     },
     AKABANEDAI_WALK_HOME: {
-      stage: "夕暮れの赤羽台キャンパスで PC を閉じ、少し照れくさそうに視線を逸らす。",
+      stage:
+        gitContext.timeBand === "late_night"
+          ? "深夜の Discord 通話越しにほっと息をつき、少し照れくさそうにマイクの前で笑う。"
+          : "夕暮れの赤羽台キャンパスで PC を閉じ、少し照れくさそうに視線を逸らす。",
       dialogue:
-        "……ふぅん、指摘した箇所、全部直したんだ。設計もスッキリしてるし、これならチーム連携もばっちりじゃない。……ねえ、このあと赤羽駅の方まで一緒に帰らない？ べ、別にお礼とかじゃなくて、たまたま吟風でラーメン食べて帰ろうと思ってただけだから！",
+        gitContext.timeBand === "late_night"
+          ? "……ふぅん、指摘した箇所、全部直したんだ。設計もスッキリしてるし、これならチーム連携もばっちりじゃない。……ねえ、今度学校で会った日の帰り、赤羽駅まで一緒に帰らない？ たまたま吟風でラーメン食べて帰ろうかなって思ってただけよ！"
+          : "……ふぅん、指摘した箇所、全部直したんだ。設計もスッキリしてるし、これならチーム連携もばっちりじゃない。……ねえ、このあと赤羽駅の方まで一緒に帰らない？ べ、別にお礼とかじゃなくて、たまたま吟風でラーメン食べて帰ろうと思ってただけだから！",
       cheer:
-        "赤羽台の坂道を下りながら、次の実装方針も話そっか。この調子でいこうね！",
+        gitContext.timeBand === "late_night"
+          ? "もう遅いし、今日はこれくらいにして寝ましょ。次の登校日にまた話しましょ！"
+          : "赤羽台の坂道を下りながら、次の実装方針も話そっか。この調子でいこうね！",
     },
     INIAD_CREDIT_CRISIS_AVOIDED: {
       stage: "画面の差分を確認してホッと肩の力を抜き、少し得意げに腕を組む。",
@@ -285,15 +318,23 @@ export function buildFallbackNarrative({
         "一歩ずつ確実に潰せてるじゃん。この調子なら実習の発表も安心できそうね。",
     },
     INIAD_COOP_BREAK_CHAT: {
-      stage: "空きコマの HUB-1 で小さく頷き、スマホをポケットにしまいながら立ち上がる。",
+      stage:
+        gitContext.timeBand === "late_night"
+          ? "深夜の Discord 通話で小さく頷きながら、マグカップを傾ける。"
+          : "空きコマの INIAD で小さく頷き、スマホをポケットにしまいながら立ち上がる。",
       dialogue:
-        "地味だけど大事な修正ね。こういう細かい積み重ねが後で効いてくるんだから。……私、生協で焼きそば買ってくるけど、なんかいる？ 遠慮しないで言いなさいよね。",
+        gitContext.timeBand === "late_night"
+          ? "地味だけど大事な修正ね。こういう細かい積み重ねが後で効いてくるんだから。……明日の空きコマ、生協で焼きそばでも買いに行きましょ。お礼に付き合ってあげてもいいわよ。"
+          : "地味だけど大事な修正ね。こういう細かい積み重ねが後で効いてくるんだから。……私、生協で焼きそば買ってくるけど、なんかいる？ 遠慮しないで言いなさいよね。",
       cheer:
-        "お昼になったら糖朝カフェで油淋鶏でも食べながら、次の設計も整理しよっか。",
+        "次の昼休みは糖朝カフェで油淋鶏でも食べながら、設計の続きを整理しましょ。",
     },
     error: {
-      stage: "HUB-1 のラウンジでモニターを覗き込み、少し厳しいけれど面倒見の良い目つきで指摘する。",
-      dialogue: `ちょっと、Error が ${error} 件残ってるよ！ これじゃあチーム連携どころか一人でも保守できないでしょ。HUB-1のラウンジで頭抱える前に、私がレビューしてあげるんだから感謝しなさいよね。`,
+      stage:
+        gitContext.timeBand === "late_night"
+          ? "深夜の Discord 通話で画面を覗き込み、少し厳しいけれど面倒見の良い口調で指摘する。"
+          : "INIAD のラウンジでモニターを覗き込み、少し厳しいけれど面倒見の良い目つきで指摘する。",
+      dialogue: `ちょっと、Error が ${error} 件残ってるよ！ これじゃあチーム連携どころか一人でも保守できないでしょ。INIADのラウンジで頭抱える前に、私がレビューしてあげるんだから感謝しなさいよね。`,
       cheer:
         "まずは Error の箇所からサクッと直そ。ちゃんと直したら素直に見直してあげるんだからね。",
     },
@@ -350,8 +391,105 @@ export function buildFallbackNarrative({
   };
 }
 
+async function requestOpenAIResponses({
+  apiKey,
+  model,
+  baseUrl,
+  systemPrompt,
+  userPrompt,
+}) {
+  const endpoint = baseUrl || "https://api.openai.com/v1/responses";
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      input: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      text: {
+        format: {
+          type: "json_schema",
+          name: "love_sim_review",
+          schema: RESPONSE_SCHEMA,
+          strict: true,
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`OpenAI Responses API error (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  const outputText =
+    data.output_text ??
+    data.output
+      ?.flatMap((item) => item.content ?? [])
+      ?.find((c) => c.type === "output_text")?.text;
+
+  if (!outputText) {
+    throw new Error("No structured output text returned from OpenAI API.");
+  }
+  return JSON.parse(outputText);
+}
+
+async function requestChatCompletions({
+  apiKey,
+  model,
+  baseUrl,
+  systemPrompt,
+  userPrompt,
+}) {
+  const endpoint =
+    baseUrl || "https://models.inference.ai.azure.com/chat/completions";
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "love_sim_review",
+          schema: RESPONSE_SCHEMA,
+          strict: true,
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Chat Completions API error (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("No structured output returned from Chat Completions API.");
+  }
+  return JSON.parse(content);
+}
+
 export async function generateNarrative({
+  provider = "openai",
   apiKey = "",
+  ghToken = "",
+  baseUrl = "",
   model = "gpt-4.1-mini",
   dryRun = false,
   eventMode,
@@ -365,7 +503,11 @@ export async function generateNarrative({
   recentMemories = [],
   hasPreviousCommit = false,
 }) {
-  if (!apiKey || dryRun) {
+  const effectiveProvider = (provider || "openai").toLowerCase();
+  const effectiveKey =
+    effectiveProvider === "github-models" ? apiKey || ghToken : apiKey;
+
+  if (!effectiveKey || dryRun) {
     return buildFallbackNarrative({
       affectionResult,
       lintResult,
@@ -382,6 +524,8 @@ export async function generateNarrative({
     ending,
     recentMemories,
     hasEslintReport: Boolean(lintResult.hasEslintReport),
+    lintResult,
+    gitContext,
   });
 
   const userPrompt = buildUserPrompt({
@@ -395,46 +539,24 @@ export async function generateNarrative({
   });
 
   try {
-    const res = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        input: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        text: {
-          format: {
-            type: "json_schema",
-            name: "love_sim_review",
-            schema: RESPONSE_SCHEMA,
-            strict: true,
-          },
-        },
-      }),
-    });
+    const parsed =
+      effectiveProvider === "github-models" ||
+      effectiveProvider === "openai-compatible"
+        ? await requestChatCompletions({
+            apiKey: effectiveKey,
+            model,
+            baseUrl,
+            systemPrompt,
+            userPrompt,
+          })
+        : await requestOpenAIResponses({
+            apiKey: effectiveKey,
+            model,
+            baseUrl,
+            systemPrompt,
+            userPrompt,
+          });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`OpenAI API error (${res.status}): ${errText}`);
-    }
-
-    const data = await res.json();
-    const outputText =
-      data.output_text ??
-      data.output
-        ?.flatMap((item) => item.content ?? [])
-        ?.find((c) => c.type === "output_text")?.text;
-
-    if (!outputText) {
-      throw new Error("No structured output text returned from OpenAI API.");
-    }
-
-    const parsed = JSON.parse(outputText);
     return {
       narrative: parsed,
       usedFallback: false,

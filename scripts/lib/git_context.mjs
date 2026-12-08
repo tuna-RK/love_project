@@ -23,7 +23,7 @@ function classifyTimeBand(isoDate) {
   const date = isoDate ? new Date(isoDate) : new Date();
   // Convert to JST (+09:00) for consistent Japanese dev time-of-day reactions
   const jstHour = (date.getUTCHours() + 9) % 24;
-  if (jstHour >= 0 && jstHour <= 4) return { band: "late_night", hour: jstHour };
+  if (jstHour >= 23 || jstHour <= 4) return { band: "late_night", hour: jstHour };
   if (jstHour >= 5 && jstHour <= 10) return { band: "morning", hour: jstHour };
   if (jstHour >= 11 && jstHour <= 17) return { band: "daytime", hour: jstHour };
   return { band: "evening", hour: jstHour };

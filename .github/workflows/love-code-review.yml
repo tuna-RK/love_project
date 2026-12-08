@@ -51,6 +51,8 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ vars.LOVE_SIM_OPENAI_MODEL || 'gpt-4.1-mini' }}
+          LLM_PROVIDER: ${{ vars.LOVE_SIM_LLM_PROVIDER || 'openai' }}
+          LLM_BASE_URL: ${{ vars.LOVE_SIM_LLM_BASE_URL || '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL_NAME: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
@@ -68,4 +70,6 @@ jobs:
                 || github.sha
             }}
           ESLINT_REPORT_PATH: eslint-report.json
+          RUFF_REPORT_PATH: ruff-report.json
+          BIOME_REPORT_PATH: biome-report.json
         run: node scripts/love_review.mjs

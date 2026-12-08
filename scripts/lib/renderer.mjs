@@ -171,7 +171,7 @@ export function renderPrReviewComment({
   return lines.join("\n");
 }
 
-export function renderDiaryIssueBody(state) {
+export function renderDiaryIssueBody(state, { seasonLength = SEASON_LENGTH } = {}) {
   const score = typeof state.affection === "number" ? state.affection : 40;
   const phaseLabel = getAffectionPhaseLabel(getAffectionPhase(score));
 
@@ -208,7 +208,7 @@ export function renderDiaryIssueBody(state) {
 
   return [
     DIARY_ISSUE_MARKER,
-    "# Love Sim 開発恋愛日誌 — 藤堂 明日香（INIAD HUB-1）",
+    "# Love Sim 開発恋愛日誌 — 藤堂 明日香（INIAD）",
     "",
     "この Issue は `main` ブランチの Git 履歴を汚さずに、コミットごとのストーリーと好感度を記録するための専用ダッシュボードです。",
     "コミットや PR を進めるたびに、この本文のステータスが自動更新され、コメント欄に新しいエピソードが追記されます。",
@@ -216,7 +216,7 @@ export function renderDiaryIssueBody(state) {
     "## ヒロイン・現在のステータス",
     `- **ヒロイン**: ${ASUKA_PROFILE.name}（${ASUKA_PROFILE.affiliation}）`,
     `- **好感度**: **${score} / 100**（${phaseLabel}）`,
-    `- **進捗**: **${state.commitsInSeason} / ${SEASON_LENGTH} コミット**（Season ${state.season}・累計 ${state.totalCommits} コミット）`,
+    `- **進捗**: **${state.commitsInSeason} / ${seasonLength} コミット**（Season ${state.season}・累計 ${state.totalCommits} コミット）`,
     `- **開発記録**: 連続 ${state.streakDays} 日 ／ 累計エラー解消 ${state.totalFixedErrors} 件 ／ Clean Commit ${state.cleanCommitCount} 回`,
     "",
     `## INIAD イベント回収図鑑（${unlockedSet.size} / ${INIAD_EVENT_CATALOG.length}）`,

@@ -22,3 +22,5 @@ Thumbs.db
 dist/
 coverage/
 eslint-report.json
+ruff-report.json
+biome-report.json

@@ -1,0 +1,123 @@
+name: Reusable Love Sim Review & Commit Story
+
+on:
+  workflow_call:
+    inputs:
+      llm_provider:
+        description: "LLM provider (openai / github-models / openai-compatible)"
+        required: false
+        default: "openai"
+        type: string
+      llm_model:
+        description: "LLM model name"
+        required: false
+        default: "gpt-4.1-mini"
+        type: string
+      llm_base_url:
+        description: "Optional custom OpenAI-compatible API endpoint URL"
+        required: false
+        default: ""
+        type: string
+      config_path:
+        description: "Optional path to love-sim.config.json in target repository"
+        required: false
+        default: "love-sim.config.json"
+        type: string
+      eslint_report_path:
+        description: "Optional ESLint JSON report path"
+        required: false
+        default: "eslint-report.json"
+        type: string
+      ruff_report_path:
+        description: "Optional Ruff JSON report path"
+        required: false
+        default: "ruff-report.json"
+        type: string
+      biome_report_path:
+        description: "Optional Biome JSON report path"
+        required: false
+        default: "biome-report.json"
+        type: string
+      engine_ref:
+        description: "Git ref of the Love Sim engine repository"
+        required: false
+        default: "main"
+        type: string
+    secrets:
+      OPENAI_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  love-sim:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout Love Sim engine
+        uses: actions/checkout@v4
+        with:
+          repository: tuna-RK/love_project
+          ref: ${{ inputs.engine_ref }}
+          path: .love-sim-engine
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run optional Linter JSON reports
+        continue-on-error: true
+        run: |
+          if [ -f package.json ] && (ls eslint.config.* .eslintrc* >/dev/null 2>&1); then
+            if [ -f package-lock.json ]; then
+              npm ci --ignore-scripts
+            else
+              npm install --ignore-scripts
+            fi
+            if [ -x ./node_modules/.bin/eslint ]; then
+              ./node_modules/.bin/eslint . --format json --output-file "${{ inputs.eslint_report_path }}" || true
+            fi
+          fi
+          if command -v ruff >/dev/null 2>&1; then
+            ruff check . --output-format json > "${{ inputs.ruff_report_path }}" || true
+          fi
+          if [ -f biome.json ] && [ -x ./node_modules/.bin/biome ]; then
+            ./node_modules/.bin/biome check . --reporter=json > "${{ inputs.biome_report_path }}" || true
+          fi
+
+      - name: Run Love Sim Engine
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ inputs.llm_model }}
+          LLM_PROVIDER: ${{ inputs.llm_provider }}
+          LLM_BASE_URL: ${{ inputs.llm_base_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: >-
+            ${{
+              github.event_name == 'pull_request'
+                && github.event.pull_request.base.sha
+                || (github.event_name == 'push' && github.event.before || 'HEAD~1')
+            }}
+          HEAD_REF: >-
+            ${{
+              github.event_name == 'pull_request'
+                && github.event.pull_request.head.sha
+                || github.sha
+            }}
+          ESLINT_REPORT_PATH: ${{ inputs.eslint_report_path }}
+          RUFF_REPORT_PATH: ${{ inputs.ruff_report_path }}
+          BIOME_REPORT_PATH: ${{ inputs.biome_report_path }}
+          LOVE_SIM_CONFIG_PATH: ${{ inputs.config_path }}
+          TARGET_REPO_DIR: ${{ github.workspace }}
+        run: node .love-sim-engine/scripts/love_review.mjs

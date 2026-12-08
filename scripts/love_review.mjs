@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { collectGitContext } from "./lib/git_context.mjs";
 import { analyzeLint } from "./lib/lint_analyzer.mjs";
 import { calculateAffection } from "./lib/affection_engine.mjs";
+import { loadLoveSimConfig } from "./lib/config_loader.mjs";
 import {
   advanceStory,
   appendMemoryToState,
@@ -32,7 +33,9 @@ function appendStepSummary(markdown) {
 export async function runLoveSim(env = process.env) {
   const {
     OPENAI_API_KEY = "",
-    OPENAI_MODEL = "gpt-4.1-mini",
+    OPENAI_MODEL = "",
+    LLM_PROVIDER = "",
+    LLM_BASE_URL = "",
     GH_TOKEN = "",
     REPO_FULL_NAME = "",
     EVENT_NAME = "push",
@@ -40,12 +43,21 @@ export async function runLoveSim(env = process.env) {
     BASE_REF = "",
     HEAD_REF = "HEAD",
     ESLINT_REPORT_PATH = "eslint-report.json",
+    RUFF_REPORT_PATH = "ruff-report.json",
+    BIOME_REPORT_PATH = "biome-report.json",
+    TARGET_REPO_DIR = process.cwd(),
+    LOVE_SIM_CONFIG_PATH = "love-sim.config.json",
     DRY_RUN = "false",
   } = env;
 
   const isDryRun = DRY_RUN === "true" || DRY_RUN === "1";
   const eventMode =
     EVENT_NAME === "pull_request" && PR_NUMBER ? "pull_request" : "push";
+
+  const config = loadLoveSimConfig({
+    cwd: TARGET_REPO_DIR,
+    configPath: LOVE_SIM_CONFIG_PATH,
+  });
 
   const [owner, repo] = REPO_FULL_NAME.split("/");
   const canUseGitHub = Boolean(!isDryRun && GH_TOKEN && owner && repo);
@@ -58,6 +70,7 @@ export async function runLoveSim(env = process.env) {
     baseRef: BASE_REF,
     headRef: HEAD_REF,
     eventMode,
+    cwd: TARGET_REPO_DIR,
   });
 
   if (!gitContext.rawDiff.trim() && gitContext.stats.filesChanged === 0) {
@@ -67,13 +80,16 @@ export async function runLoveSim(env = process.env) {
 
   // 2. Load persistent story state from dedicated Diary Issue (without polluting main branch)
   let diaryIssue = null;
-  let currentState = createInitialState();
+  let currentState = createInitialState(config.initialAffection);
 
   if (gh) {
     try {
       diaryIssue = await gh.findDiaryIssue();
       if (diaryIssue) {
-        currentState = extractStateFromIssueBody(diaryIssue.body);
+        currentState = extractStateFromIssueBody(
+          diaryIssue.body,
+          config.initialAffection
+        );
       }
     } catch (err) {
       console.warn(
@@ -82,11 +98,20 @@ export async function runLoveSim(env = process.env) {
     }
   }
 
-  // 3. Deterministic Lint & static check analysis
+  // 3. Deterministic Lint & static check analysis (multi-linter adapter registry)
+  const resolveReportPath = (p) =>
+    p ? (path.isAbsolute(p) ? p : path.join(TARGET_REPO_DIR, p)) : "";
+
   const lintResult = analyzeLint({
     rawDiff: gitContext.rawDiff,
-    eslintReportPath: ESLINT_REPORT_PATH,
+    reports: {
+      eslint: resolveReportPath(ESLINT_REPORT_PATH),
+      ruff: resolveReportPath(RUFF_REPORT_PATH),
+      biome: resolveReportPath(BIOME_REPORT_PATH),
+    },
+    extraRules: config.extraLintRules,
     changedFiles: gitContext.files,
+    cwd: TARGET_REPO_DIR,
   });
 
   // 4. Deterministic affection scoring (severity penalties + fix bonuses + hygiene bonuses)
@@ -100,6 +125,7 @@ export async function runLoveSim(env = process.env) {
     lintCounts: lintResult.counts,
     previousLintCounts,
     stats: gitContext.stats,
+    rules: config.scoringRules,
   });
 
   // 5. Advance Asuka's INIAD story (chapters, 7 INIAD events, badges, endings, PR timeline)
@@ -111,12 +137,17 @@ export async function runLoveSim(env = process.env) {
     eventMode,
     prNumber: PR_NUMBER || null,
     previousLintCounts,
+    seasonLength: config.seasonLength,
+    initialAffection: config.initialAffection,
   });
 
-  // 6. Generate psychological-safety narrative (OpenAI API with deterministic local fallback)
+  // 6. Generate psychological-safety narrative (OpenAI / GitHub Models / OpenAI-compatible / Fallback)
   const { narrative, usedFallback } = await generateNarrative({
+    provider: LLM_PROVIDER || config.llm.provider,
     apiKey: OPENAI_API_KEY,
-    model: OPENAI_MODEL,
+    ghToken: GH_TOKEN,
+    baseUrl: LLM_BASE_URL || config.llm.baseUrl,
+    model: OPENAI_MODEL || config.llm.model,
     dryRun: isDryRun,
     eventMode,
     prNumber: PR_NUMBER || null,
@@ -141,7 +172,9 @@ export async function runLoveSim(env = process.env) {
   });
 
   // 7. Persist state & post outputs (Diary Issue + PR comment if pull_request)
-  const diaryBody = renderDiaryIssueBody(storyResult.nextState);
+  const diaryBody = renderDiaryIssueBody(storyResult.nextState, {
+    seasonLength: config.seasonLength,
+  });
   let diaryIssueNumber = diaryIssue?.number || null;
 
   const diaryEpisodeBody = renderDiaryEpisodeComment({
@@ -213,6 +246,7 @@ export async function runLoveSim(env = process.env) {
 
   return {
     skipped: false,
+    config,
     lintResult,
     affectionResult,
     storyResult,
