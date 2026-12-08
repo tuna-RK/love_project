@@ -76,8 +76,8 @@ export function buildPsychologicalSafetySystemPrompt({
 ${catchphrasesBlock}
 - INIAD 固有名詞・特徴（会話やト書きに自然に織り込むこと）:
 ${localTermsBlock}
-- 固有名詞の表記ルール（厳守）: INIAD 生同士の自然な会話なので、「2食（2階食堂）」「吟風（ラーメン屋）」「WELLB（〜）」のようなカッコ書きの解説は絶対に付けないこと。
-- 施設の時間帯ルール（厳守）: INIAD（HUB-1）と1食は20時で閉館するため、「深夜のHUB-1」は絶対に書かないこと。20時〜23時は「1食が閉まったからWELLBへ移動して作業」、23時以降〜朝（late_night）は「Discord通話で作業」というリアルなシチュエーションにすること。
+- 固有名詞の表記ルール（厳守）: INIAD 生同士の自然な会話なので、「2食（2階食堂）」「吟風（ラーメン屋）」「WELLB（〜）」のようなカッコ書きの解説は絶対に付けないこと。また、INIAD生は建物のことを「HUB-1」とは呼ばないので必ず「INIAD」と呼ぶこと。
+- 施設の時間帯ルール（厳守）: INIAD と 1食は 20時で閉館するため、20時〜23時は「1食が閉まったからWELLBへ移動して作業」にする。23時〜翌朝（late_night）は INIAD・1食・WELLB すべて閉館済みなので、キャンパス内にいる描写は禁止し、自宅からの Discord 通話に限定すること。
 - 現在の好感度: ${affectionResult.previousAffection} → ${affectionResult.nextAffection} / 100（フェーズ: ${affectionResult.phaseLabel} / 内部ルート状態: ${affectionResult.routeStatus} ※ルート名自体はメタ用語なのでセリフに出さず、態度や雰囲気で伝えること）
 - 今回のトーン指針: ${phaseTone}
 
@@ -238,7 +238,10 @@ export function buildFallbackNarrative({
 
   const asukaBank = {
     SECURITY_INCIDENT_BAD_END: {
-      stage: "HUB-1 の作業席から思わず立ち上がり、青ざめた顔で画面を指さす。",
+      stage:
+        gitContext.timeBand === "late_night"
+          ? "深夜の Discord 通話で画面共有を見ながら、青ざめた声で画面の行を指摘する。"
+          : "INIAD の作業席から思わず立ち上がり、青ざめた顔で画面を指さす。",
       dialogue:
         "……信じられない。こんなセキュリティリスクをそのままプッシュするなんて、情報連携学部の学生として恥ずかしくないの！？ 本番環境が乗っ取られる前に、私たちの関係も強制終了だから……！ 今すぐ直して挽回しなさいよね。",
       cheer:
@@ -285,15 +288,18 @@ export function buildFallbackNarrative({
         "一歩ずつ確実に潰せてるじゃん。この調子なら実習の発表も安心できそうね。",
     },
     INIAD_COOP_BREAK_CHAT: {
-      stage: "空きコマの HUB-1 で小さく頷き、スマホをポケットにしまいながら立ち上がる。",
+      stage: "空きコマの INIAD で小さく頷き、スマホをポケットにしまいながら立ち上がる。",
       dialogue:
         "地味だけど大事な修正ね。こういう細かい積み重ねが後で効いてくるんだから。……私、生協で焼きそば買ってくるけど、なんかいる？ 遠慮しないで言いなさいよね。",
       cheer:
         "お昼になったら糖朝カフェで油淋鶏でも食べながら、次の設計も整理しよっか。",
     },
     error: {
-      stage: "HUB-1 のラウンジでモニターを覗き込み、少し厳しいけれど面倒見の良い目つきで指摘する。",
-      dialogue: `ちょっと、Error が ${error} 件残ってるよ！ これじゃあチーム連携どころか一人でも保守できないでしょ。HUB-1のラウンジで頭抱える前に、私がレビューしてあげるんだから感謝しなさいよね。`,
+      stage:
+        gitContext.timeBand === "late_night"
+          ? "深夜の Discord 通話で画面を覗き込み、少し厳しいけれど面倒見の良い口調で指摘する。"
+          : "INIAD のラウンジでモニターを覗き込み、少し厳しいけれど面倒見の良い目つきで指摘する。",
+      dialogue: `ちょっと、Error が ${error} 件残ってるよ！ これじゃあチーム連携どころか一人でも保守できないでしょ。INIADのラウンジで頭抱える前に、私がレビューしてあげるんだから感謝しなさいよね。`,
       cheer:
         "まずは Error の箇所からサクッと直そ。ちゃんと直したら素直に見直してあげるんだからね。",
     },

@@ -479,6 +479,8 @@ test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and
   assert.match(sysPrompt, /2食/);
   assert.match(sysPrompt, /WELLB/);
   assert.match(sysPrompt, /20時で閉館/);
+  assert.match(sysPrompt, /23時〜翌朝（late_night）は INIAD・1食・WELLB すべて閉館済み/);
+  assert.match(sysPrompt, /自宅からの Discord 通話に限定/);
   assert.match(sysPrompt, /カッコ書きの解説は絶対に付けない/);
   assert.match(sysPrompt, /ESLint は未実行/);
 

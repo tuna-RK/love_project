@@ -208,7 +208,7 @@ export function renderDiaryIssueBody(state) {
 
   return [
     DIARY_ISSUE_MARKER,
-    "# Love Sim 開発恋愛日誌 — 藤堂 明日香（INIAD HUB-1）",
+    "# Love Sim 開発恋愛日誌 — 藤堂 明日香（INIAD）",
     "",
     "この Issue は `main` ブランチの Git 履歴を汚さずに、コミットごとのストーリーと好感度を記録するための専用ダッシュボードです。",
     "コミットや PR を進めるたびに、この本文のステータスが自動更新され、コメント欄に新しいエピソードが追記されます。",
