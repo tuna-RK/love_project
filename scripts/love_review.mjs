@@ -10,7 +10,6 @@ import {
   createInitialState,
   extractStateFromIssueBody,
   getPreviousLintCounts,
-  resolveHeroine,
 } from "./lib/story_engine.mjs";
 import { generateNarrative } from "./lib/prompt_builder.mjs";
 import {
@@ -40,7 +39,6 @@ export async function runLoveSim(env = process.env) {
     PR_NUMBER = "",
     BASE_REF = "",
     HEAD_REF = "HEAD",
-    HEROINE = "",
     ESLINT_REPORT_PATH = "eslint-report.json",
     DRY_RUN = "false",
   } = env;
@@ -69,20 +67,13 @@ export async function runLoveSim(env = process.env) {
 
   // 2. Load persistent story state from dedicated Diary Issue (without polluting main branch)
   let diaryIssue = null;
-  let currentState = createInitialState(HEROINE || "asuka");
-  let prLabels = [];
+  let currentState = createInitialState();
 
   if (gh) {
     try {
       diaryIssue = await gh.findDiaryIssue();
       if (diaryIssue) {
-        currentState = extractStateFromIssueBody(
-          diaryIssue.body,
-          HEROINE || "asuka"
-        );
-      }
-      if (eventMode === "pull_request" && PR_NUMBER) {
-        prLabels = await gh.getPullRequestLabels(PR_NUMBER);
+        currentState = extractStateFromIssueBody(diaryIssue.body);
       }
     } catch (err) {
       console.warn(
@@ -91,40 +82,29 @@ export async function runLoveSim(env = process.env) {
     }
   }
 
-  // 3. Resolve active heroine
-  const heroineId = resolveHeroine({
-    prLabels,
-    envHeroine: HEROINE,
-    stateHeroine: currentState.activeHeroine,
-    stats: gitContext.stats,
-    timeBand: gitContext.timeBand,
-  });
-
-  // 4. Deterministic Lint & static check analysis
+  // 3. Deterministic Lint & static check analysis
   const lintResult = analyzeLint({
     rawDiff: gitContext.rawDiff,
     eslintReportPath: ESLINT_REPORT_PATH,
     changedFiles: gitContext.files,
   });
 
-  // 5. Deterministic affection scoring (severity penalties + fix bonuses + hygiene bonuses)
+  // 4. Deterministic affection scoring (severity penalties + fix bonuses + hygiene bonuses)
   const previousLintCounts = getPreviousLintCounts(
     currentState,
     eventMode,
     PR_NUMBER
   );
-  const currentAffection = currentState.affection?.[heroineId] ?? 40;
   const affectionResult = calculateAffection({
-    currentAffection,
+    currentAffection: currentState.affection,
     lintCounts: lintResult.counts,
     previousLintCounts,
     stats: gitContext.stats,
   });
 
-  // 6. Advance story (chapters, events, badges, season endings, PR timeline)
+  // 5. Advance Asuka's INIAD story (chapters, 7 INIAD events, badges, endings, PR timeline)
   const storyResult = advanceStory({
     state: currentState,
-    heroineId,
     affectionResult,
     lintResult,
     gitContext,
@@ -133,12 +113,11 @@ export async function runLoveSim(env = process.env) {
     previousLintCounts,
   });
 
-  // 7. Generate psychological-safety narrative (OpenAI API with deterministic local fallback)
+  // 6. Generate psychological-safety narrative (OpenAI API with deterministic local fallback)
   const { narrative, usedFallback } = await generateNarrative({
     apiKey: OPENAI_API_KEY,
     model: OPENAI_MODEL,
     dryRun: isDryRun,
-    heroineId,
     eventMode,
     prNumber: PR_NUMBER || null,
     gitContext,
@@ -154,20 +133,18 @@ export async function runLoveSim(env = process.env) {
   // Persist short memory of this episode so future commits stay narratively connected
   storyResult.nextState = appendMemoryToState(storyResult.nextState, {
     sha: gitContext.shortSha,
-    heroine: heroineId,
     eventLabel: storyResult.storyEvent.label,
     sceneTitle: narrative.scene_title,
-    affection: storyResult.nextState.affection[heroineId],
+    affection: storyResult.nextState.affection,
     routeStatus: affectionResult.routeStatus,
     summary: narrative.dialogue,
   });
 
-  // 8. Persist state & post outputs (Diary Issue + PR comment if pull_request)
+  // 7. Persist state & post outputs (Diary Issue + PR comment if pull_request)
   const diaryBody = renderDiaryIssueBody(storyResult.nextState);
   let diaryIssueNumber = diaryIssue?.number || null;
 
   const diaryEpisodeBody = renderDiaryEpisodeComment({
-    heroineId,
     narrative,
     usedFallback,
     affectionResult,
@@ -203,7 +180,6 @@ export async function runLoveSim(env = process.env) {
   const prCommentBody =
     eventMode === "pull_request"
       ? renderPrReviewComment({
-          heroineId,
           narrative,
           usedFallback,
           affectionResult,
@@ -226,7 +202,7 @@ export async function runLoveSim(env = process.env) {
     }
   }
 
-  // Always write to GitHub Actions Step Summary so users can view it even without PR/Issue write perms
+  // Always write to GitHub Actions Step Summary
   appendStepSummary(prCommentBody || diaryEpisodeBody);
 
   if (isDryRun) {
@@ -237,7 +213,6 @@ export async function runLoveSim(env = process.env) {
 
   return {
     skipped: false,
-    heroineId,
     lintResult,
     affectionResult,
     storyResult,
@@ -249,15 +224,15 @@ export async function runLoveSim(env = process.env) {
   };
 }
 
-// Run when invoked directly via CLI (`node scripts/love_review.mjs`)
 const isDirectExecution =
   Boolean(process.argv[1]) &&
   pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 
 if (isDirectExecution) {
   runLoveSim().catch((err) => {
-    console.error(`Love Sim encountered an unexpected error: ${err.stack || err.message}`);
-    // Do not break user CI for a fun hobby action unless explicitly strict
+    console.error(
+      `Love Sim encountered an unexpected error: ${err.stack || err.message}`
+    );
     if (process.env.LOVE_SIM_STRICT === "true") {
       process.exit(1);
     }

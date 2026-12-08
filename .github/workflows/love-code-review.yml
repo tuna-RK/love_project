@@ -2,21 +2,10 @@ name: Love Sim Review & Commit Story
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      heroine:
-        description: "Heroine persona (asuka / oneesan / kohai / auto)"
-        required: false
-        default: "asuka"
-        type: choice
-        options:
-          - asuka
-          - oneesan
-          - kohai
-          - auto
 
 # Serialize updates so the dedicated Diary Issue state never races across rapid pushes
 concurrency:
@@ -30,10 +19,6 @@ permissions:
 
 jobs:
   love-sim:
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.action != 'labeled' ||
-      startsWith(github.event.label.name, 'heroine:')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -62,7 +47,7 @@ jobs:
             echo "ESLint config not found; using built-in deterministic static checks."
           fi
 
-      - name: Run Love Sim Reviewer & Story Engine
+      - name: Run Asuka INIAD Love Sim Reviewer & Story Engine
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ vars.LOVE_SIM_OPENAI_MODEL || 'gpt-4.1-mini' }}
@@ -82,6 +67,5 @@ jobs:
                 && github.event.pull_request.head.sha
                 || github.sha
             }}
-          HEROINE: ${{ github.event.inputs.heroine || vars.LOVE_SIM_HEROINE || 'asuka' }}
           ESLINT_REPORT_PATH: eslint-report.json
         run: node scripts/love_review.mjs

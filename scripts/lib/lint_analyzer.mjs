@@ -90,6 +90,13 @@ const BUILTIN_RULES = [
     regex: /(?::\s*any\b|\bas\s+any\b)/,
     message: "TypeScript の `any` 型が使用されています。より具体的な型を検討してください。",
   },
+  {
+    id: "builtin/deep-relative-import",
+    severity: "warning",
+    category: "dependency",
+    regex: /(?:import\s+[^\n]*from\s+|require\s*\()\s*["'](?:\.\.\/){3,}/,
+    message: "深い相対パス参照（`../../../` 以上）が検出されました。モジュール境界や依存関係の整理を検討してください。",
+  },
 ];
 
 const TEST_OR_DOC_PATH_PATTERNS = [
@@ -324,6 +331,11 @@ export function analyzeLint({
     warning: combined.filter((f) => f.severity === "warning").length,
   };
 
+  const changedFileCount = Array.isArray(changedFiles) ? changedFiles.length : 0;
+  const distinctDirs = new Set(
+    (changedFiles || []).map((f) => path.dirname(f.path || f))
+  );
+
   const signals = {
     hasSecurityIncident: combined.some(
       (f) => f.severity === "critical" || f.category === "security"
@@ -335,6 +347,13 @@ export function analyzeLint({
         f.ruleId === "builtin/merge-conflict-marker" ||
         f.category === "deathmarch"
     ),
+    hasDependencyTangle:
+      combined.some(
+        (f) =>
+          f.ruleId === "builtin/deep-relative-import" ||
+          f.category === "dependency" ||
+          f.ruleId === "import/no-cycle"
+      ) || (changedFileCount >= 5 && distinctDirs.size >= 4 && counts.warning >= 2),
     hasTodoComment: combined.some(
       (f) => f.ruleId === "builtin/todo-fixme" || f.category === "deadline"
     ),

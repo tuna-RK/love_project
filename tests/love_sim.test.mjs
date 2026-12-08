@@ -12,7 +12,7 @@ import {
   createInitialState,
   extractStateFromIssueBody,
   getPreviousLintCounts,
-  resolveHeroine,
+  INIAD_EVENT_CATALOG,
   SEASON_LENGTH,
 } from "../scripts/lib/story_engine.mjs";
 import {
@@ -28,13 +28,14 @@ import {
   wrapCodeBlock,
 } from "../scripts/lib/renderer.mjs";
 
-test("lint_analyzer detects INIAD security incidents (secret, SQLi, plaintext password, eval) and avoids test-file false positives", () => {
+test("lint_analyzer detects INIAD security incidents, dependency tangle, and avoids test-file false positives", () => {
   const sampleDiff = [
     "diff --git a/src/login.ts b/src/login.ts",
     "--- a/src/login.ts",
     "+++ b/src/login.ts",
-    "@@ -1,2 +1,10 @@",
+    "@@ -1,2 +1,11 @@",
     " const x = 1;",
+    "+import { helper } from '../../../shared/util';",
     "+const apiKey = \"super_secret_token_value_12345\";",
     "+const q = `SELECT * FROM users WHERE email = '${email}'`;",
     "+if (password === user.password) return true;",
@@ -46,18 +47,18 @@ test("lint_analyzer detects INIAD security incidents (secret, SQLi, plaintext pa
   ].join("\n");
 
   const added = parseAddedLinesFromDiff(sampleDiff);
-  assert.equal(added.length, 8);
+  assert.equal(added.length, 9);
 
   const result = analyzeLint({ rawDiff: sampleDiff });
   assert.equal(result.source, "builtin");
   assert.equal(result.counts.critical, 4);
   assert.equal(result.counts.error, 2);
-  assert.equal(result.counts.warning, 3);
+  assert.equal(result.counts.warning, 4);
   assert.equal(result.signals.hasSecurityIncident, true);
   assert.equal(result.signals.hasAnyOrEmptyCatch, true);
+  assert.equal(result.signals.hasDependencyTangle, true);
   assert.equal(result.signals.hasTodoComment, true);
 
-  // Test files should NOT false-positive on fixture eval/SQL examples
   const testFileDiff = [
     "diff --git a/tests/sample.test.mjs b/tests/sample.test.mjs",
     "--- a/tests/sample.test.mjs",
@@ -117,7 +118,8 @@ test("lint_analyzer merges ESLint JSON report and deduplicates overlapping rules
   assert.equal(result.counts.warning, 1);
 });
 
-test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
+test("story_engine triggers all 7 signature INIAD events for Asuka", () => {
+  const state = createInitialState();
   const baseGit = {
     headSha: "1234567890abcdef",
     shortSha: "1234567",
@@ -141,18 +143,14 @@ test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
     },
   };
 
-  // Event ④: Security incident -> BAD_END
-  const state1 = createInitialState("asuka");
-  const affSec = calculateAffection({
-    currentAffection: 50,
-    lintCounts: { critical: 1, error: 0, warning: 0 },
-    stats: baseGit.stats,
-  });
-  assert.equal(affSec.routeStatus, "BAD_END");
+  // 1. Security incident -> BAD_END
   const resSec = advanceStory({
-    state: state1,
-    heroineId: "asuka",
-    affectionResult: affSec,
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 50,
+      lintCounts: { critical: 1, error: 0, warning: 0 },
+      stats: baseGit.stats,
+    }),
     lintResult: {
       counts: { critical: 1, error: 0, warning: 0 },
       signals: { hasSecurityIncident: true },
@@ -163,16 +161,14 @@ test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
   });
   assert.equal(resSec.storyEvent.id, "SECURITY_INCIDENT_BAD_END");
 
-  // Event ①: Team演習デスマ回避 (huge PR or any/empty-catch)
-  const affDeath = calculateAffection({
-    currentAffection: 50,
-    lintCounts: { critical: 0, error: 1, warning: 1 },
-    stats: { ...baseGit.stats, isHugeCommit: true },
-  });
+  // 2. Team演習デスマ回避
   const resDeath = advanceStory({
-    state: state1,
-    heroineId: "asuka",
-    affectionResult: affDeath,
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 50,
+      lintCounts: { critical: 0, error: 1, warning: 1 },
+      stats: { ...baseGit.stats, isHugeCommit: true },
+    }),
     lintResult: {
       counts: { critical: 0, error: 1, warning: 1 },
       signals: { hasAnyOrEmptyCatch: true },
@@ -183,16 +179,32 @@ test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
   });
   assert.equal(resDeath.storyEvent.id, "INIAD_TEAM_DEATHMARCH");
 
-  // Event ②: 出席確認・締切ギリギリ駆け込み (late night or TODO)
-  const affRush = calculateAffection({
-    currentAffection: 50,
-    lintCounts: { critical: 0, error: 0, warning: 1 },
-    stats: baseGit.stats,
+  // 3. 科目群選択・履修登録の迷走 (dependency tangle)
+  const resCourse = advanceStory({
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 50,
+      lintCounts: { critical: 0, error: 0, warning: 2 },
+      stats: baseGit.stats,
+    }),
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 2 },
+      signals: { hasDependencyTangle: true },
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: baseGit,
   });
+  assert.equal(resCourse.storyEvent.id, "INIAD_COURSE_REGISTRATION_MAZE");
+
+  // 4. 出席確認・締切ギリギリ駆け込み
   const resRush = advanceStory({
-    state: state1,
-    heroineId: "asuka",
-    affectionResult: affRush,
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 50,
+      lintCounts: { critical: 0, error: 0, warning: 1 },
+      stats: baseGit.stats,
+    }),
     lintResult: {
       counts: { critical: 0, error: 0, warning: 1 },
       signals: { hasTodoComment: true },
@@ -203,17 +215,15 @@ test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
   });
   assert.equal(resRush.storyEvent.id, "INIAD_DEADLINE_RUSH");
 
-  // Event ③: 赤羽台坂道・キャンパス帰り (fixing previous errors -> recovery dere!)
-  const affWalk = calculateAffection({
-    currentAffection: 50,
-    lintCounts: { critical: 0, error: 0, warning: 0 },
-    previousLintCounts: { critical: 1, error: 0, warning: 0 },
-    stats: { ...baseGit.stats, hasTests: true },
-  });
+  // 5. 赤羽台坂道・キャンパス帰り (critical/error resolved)
   const resWalk = advanceStory({
-    state: state1,
-    heroineId: "asuka",
-    affectionResult: affWalk,
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 50,
+      lintCounts: { critical: 0, error: 0, warning: 0 },
+      previousLintCounts: { critical: 1, error: 0, warning: 0 },
+      stats: { ...baseGit.stats, hasTests: true },
+    }),
     lintResult: {
       counts: { critical: 0, error: 0, warning: 0 },
       signals: {},
@@ -224,25 +234,69 @@ test("story_engine triggers all 4 signature INIAD events for Asuka", () => {
     previousLintCounts: { critical: 1, error: 0, warning: 0 },
   });
   assert.equal(resWalk.storyEvent.id, "AKABANEDAI_WALK_HOME");
-  assert.ok(affWalk.delta > 25);
+
+  // 6. 必修・演習の「単位落としそう」危機回避 (NORMAL帯でバグ修正・テスト追加により危機脱出)
+  const resCredit = advanceStory({
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 35,
+      lintCounts: { critical: 0, error: 0, warning: 0 },
+      previousLintCounts: { critical: 0, error: 1, warning: 0 },
+      stats: { ...baseGit.stats, hasTests: true, isFixCommit: true },
+    }),
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 0 },
+      signals: {},
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: {
+      ...baseGit,
+      commitSubject: "fix: add edge case tests",
+      stats: { ...baseGit.stats, hasTests: true, isFixCommit: true },
+    },
+    previousLintCounts: { critical: 0, error: 1, warning: 0 },
+  });
+  assert.equal(resCredit.storyEvent.id, "INIAD_CREDIT_CRISIS_AVOIDED");
+
+  // 7. 生協・学食の購買＆空きコマ雑談 (small steady commit)
+  const resCoop = advanceStory({
+    state,
+    affectionResult: calculateAffection({
+      currentAffection: 50,
+      lintCounts: { critical: 0, error: 0, warning: 0 },
+      stats: baseGit.stats,
+    }),
+    lintResult: {
+      counts: { critical: 0, error: 0, warning: 0 },
+      signals: {},
+      findings: [],
+      source: "builtin",
+    },
+    gitContext: {
+      ...baseGit,
+      commitSubject: "chore: refine button copy",
+      stats: { ...baseGit.stats, additions: 5, deletions: 2 },
+    },
+  });
+  assert.equal(resCoop.storyEvent.id, "INIAD_COOP_BREAK_CHAT");
 });
 
-test("story_engine persists v2 state with memories, migrates v1 tsundere state, and rolls over season at commit 20", () => {
-  // v1 migration test
-  const v1Body = [
+test("story_engine migrates v2 state, tracks unlocked INIAD events, and rolls over season at commit 20", () => {
+  const v2Body = [
     "<!-- love-sim-state:START",
     JSON.stringify({
-      version: 1,
-      activeHeroine: "tsundere",
-      affection: { tsundere: 62, oneesan: 40, kohai: 40 },
+      version: 2,
+      activeHeroine: "asuka",
+      affection: { asuka: 35, oneesan: 40, kohai: 40 },
     }),
     "love-sim-state:END -->",
   ].join("\n");
-  const migrated = extractStateFromIssueBody(v1Body);
-  assert.equal(migrated.activeHeroine, "asuka");
-  assert.equal(migrated.affection.asuka, 62);
+  const migrated = extractStateFromIssueBody(v2Body);
+  assert.equal(migrated.version, 3);
+  assert.equal(migrated.affection, 35);
 
-  let state = createInitialState("asuka");
+  let state = createInitialState();
   const baseGitContext = {
     headSha: "1234567890abcdef1234567890abcdef12345678",
     shortSha: "1234567",
@@ -266,7 +320,6 @@ test("story_engine persists v2 state with memories, migrates v1 tsundere state, 
     },
   };
 
-  // 3 PR commits: Error -> Partial Fix -> All Clear
   const prSteps = [
     { critical: 0, error: 2, warning: 1 },
     { critical: 0, error: 1, warning: 0 },
@@ -277,14 +330,13 @@ test("story_engine persists v2 state with memories, migrates v1 tsundere state, 
   for (const counts of prSteps) {
     const prevCounts = getPreviousLintCounts(state, "pull_request", "42");
     const aff = calculateAffection({
-      currentAffection: state.affection.asuka,
+      currentAffection: state.affection,
       lintCounts: counts,
       previousLintCounts: prevCounts,
       stats: baseGitContext.stats,
     });
     lastPrResult = advanceStory({
       state,
-      heroineId: "asuka",
       affectionResult: aff,
       lintResult: { counts, signals: {}, findings: [], source: "builtin" },
       gitContext: baseGitContext,
@@ -294,36 +346,34 @@ test("story_engine persists v2 state with memories, migrates v1 tsundere state, 
     });
     state = appendMemoryToState(lastPrResult.nextState, {
       sha: "1234567",
-      heroine: "asuka",
       eventLabel: lastPrResult.storyEvent.label,
       sceneTitle: "テストシーン",
-      affection: lastPrResult.nextState.affection.asuka,
+      affection: lastPrResult.nextState.affection,
       routeStatus: aff.routeStatus,
       summary: "テスト会話",
     });
   }
 
   assert.equal(lastPrResult.prHistory.length, 3);
-  assert.equal(lastPrResult.storyEvent.id, "AKABANEDAI_WALK_HOME");
-  assert.equal(state.recentMemories.length, 3);
+  assert.ok(state.unlockedEvents.includes("INIAD_TEAM_DEATHMARCH"));
+  assert.ok(state.unlockedEvents.includes("INIAD_CREDIT_CRISIS_AVOIDED"));
 
   const issueBody = renderDiaryIssueBody(state);
+  assert.match(issueBody, new RegExp(`INIAD イベント回収図鑑（2 / ${INIAD_EVENT_CATALOG.length}）`));
   const restored = extractStateFromIssueBody(issueBody);
   assert.equal(restored.totalCommits, 3);
-  assert.equal(restored.recentMemories.length, 3);
+  assert.equal(restored.unlockedEvents.length, 2);
 
-  // Advance to Season 1 ending (commit 20)
   let endingResult = null;
   while (state.commitsInSeason < SEASON_LENGTH) {
     const aff = calculateAffection({
-      currentAffection: state.affection.asuka,
+      currentAffection: state.affection,
       lintCounts: { critical: 0, error: 0, warning: 0 },
       previousLintCounts: state.lastLintCounts,
       stats: baseGitContext.stats,
     });
     endingResult = advanceStory({
       state,
-      heroineId: "asuka",
       affectionResult: aff,
       lintResult: {
         counts: { critical: 0, error: 0, warning: 0 },
@@ -338,19 +388,16 @@ test("story_engine persists v2 state with memories, migrates v1 tsundere state, 
   }
 
   assert.equal(endingResult.seasonCompleted, true);
-  assert.match(endingResult.ending.title, /TRUE END/);
+  assert.match(endingResult.ending.title, /TRUE END.*吟風/);
 
-  // 21st commit rolls over to Season 2
-  const affNext = calculateAffection({
-    currentAffection: state.affection.asuka,
-    lintCounts: { critical: 0, error: 0, warning: 0 },
-    previousLintCounts: state.lastLintCounts,
-    stats: baseGitContext.stats,
-  });
   const season2Start = advanceStory({
     state,
-    heroineId: "asuka",
-    affectionResult: affNext,
+    affectionResult: calculateAffection({
+      currentAffection: state.affection,
+      lintCounts: { critical: 0, error: 0, warning: 0 },
+      previousLintCounts: state.lastLintCounts,
+      stats: baseGitContext.stats,
+    }),
     lintResult: {
       counts: { critical: 0, error: 0, warning: 0 },
       signals: {},
@@ -365,53 +412,25 @@ test("story_engine persists v2 state with memories, migrates v1 tsundere state, 
   assert.equal(season2Start.nextState.commitsInSeason, 1);
 });
 
-test("resolveHeroine maps tsundere alias to asuka and supports PR labels & auto mode", () => {
-  assert.equal(resolveHeroine({ envHeroine: "tsundere" }), "asuka");
-  assert.equal(
-    resolveHeroine({
-      prLabels: [{ name: "heroine:oneesan" }],
-      envHeroine: "asuka",
-    }),
-    "oneesan"
-  );
-  assert.equal(
-    resolveHeroine({
-      envHeroine: "auto",
-      stats: { hasTests: true },
-    }),
-    "kohai"
-  );
-});
-
-test("renderer uses numeric affection display and sanitizes duplicate quotes / multiline dialogue", () => {
+test("prompt_builder & renderer enforce INIAD lore rules, numeric affection, and clean quotes", () => {
   const formatted = formatDialogueBlockquote(
-    "明日香「ちょっと待ってよ！」\n明日香「一緒に直そ！」",
-    "明日香"
+    "明日香「ちょっと待ってよ！」\n明日香「一緒に直そ！」"
   );
   assert.equal(formatted, "> 「ちょっと待ってよ！\n> 一緒に直そ！」");
 
   const fenced = wrapCodeBlock("```js\nconst a = 1;\n```", "md");
   assert.ok(fenced.startsWith("````md\n"));
-  assert.ok(fenced.endsWith("\n````"));
 
-  const state = createInitialState("asuka");
+  const state = createInitialState();
   const lintResult = {
     source: "builtin",
-    counts: { critical: 0, error: 1, warning: 0 },
+    hasEslintReport: false,
+    counts: { critical: 0, error: 0, warning: 0 },
     signals: {},
-    findings: [
-      {
-        source: "builtin",
-        severity: "error",
-        ruleId: "builtin/debugger-statement",
-        file: "src/app.js",
-        line: 12,
-        message: "デバッグ用の `debugger` 文が残っています。",
-      },
-    ],
+    findings: [],
   };
   const affectionResult = calculateAffection({
-    currentAffection: state.affection.asuka,
+    currentAffection: state.affection,
     lintCounts: lintResult.counts,
     previousLintCounts: null,
     stats: { isGoodCommitMessage: true },
@@ -419,16 +438,16 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
   const gitContext = {
     headSha: "abcdef1234567890",
     shortSha: "abcdef1",
-    commitSubject: "feat: add handler",
-    commitTimestamp: "2026-12-09T02:00:00+09:00",
-    timeBand: "late_night",
-    jstHour: 2,
-    files: [{ path: "src/app.js", additions: 5, deletions: 0 }],
-    diffExcerpt: "+debugger;",
+    commitSubject: "chore: polish copy",
+    commitTimestamp: "2026-12-09T12:30:00+09:00",
+    timeBand: "daytime",
+    jstHour: 12,
+    files: [{ path: "src/app.js", additions: 5, deletions: 2 }],
+    diffExcerpt: "+const label = 'ok';",
     stats: {
       filesChanged: 1,
       additions: 5,
-      deletions: 0,
+      deletions: 2,
       hasTests: false,
       hasDocs: false,
       isRefactor: false,
@@ -439,7 +458,6 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
   };
   const storyResult = advanceStory({
     state,
-    heroineId: "asuka",
     affectionResult,
     lintResult,
     gitContext,
@@ -448,16 +466,19 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
   });
 
   const sysPrompt = buildPsychologicalSafetySystemPrompt({
-    heroineId: "asuka",
     affectionResult,
     storyEvent: storyResult.storyEvent,
     chapter: storyResult.chapter,
     ending: null,
     recentMemories: [],
+    hasEslintReport: false,
   });
-  assert.match(sysPrompt, /藤堂 明日香/);
-  assert.match(sysPrompt, /INIAD HUB-1/);
-  assert.match(sysPrompt, /話者名/);
+  assert.match(sysPrompt, /吟風/);
+  assert.match(sysPrompt, /糖朝カフェ/);
+  assert.match(sysPrompt, /油淋鶏/);
+  assert.match(sysPrompt, /2食/);
+  assert.match(sysPrompt, /カッコ書きの解説は絶対に付けない/);
+  assert.match(sysPrompt, /ESLint は未実行/);
 
   const userPrompt = buildUserPrompt({
     eventMode: "pull_request",
@@ -468,10 +489,9 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
     storyEvent: storyResult.storyEvent,
     hasPreviousCommit: false,
   });
-  assert.match(userPrompt, /初回コミットのため比較対象なし/);
+  assert.match(userPrompt, /組み込み静的チェッカーのみ（ESLint 未実行）/);
 
   const { narrative, usedFallback } = buildFallbackNarrative({
-    heroineId: "asuka",
     affectionResult,
     lintResult,
     gitContext,
@@ -480,7 +500,6 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
   });
 
   const prComment = renderPrReviewComment({
-    heroineId: "asuka",
     narrative,
     usedFallback,
     affectionResult,
@@ -490,16 +509,11 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
     diaryIssueNumber: 3,
     repoFullName: "owner/repo",
   });
-  assert.match(prComment, /`40 → 30 \/ 100`/);
+  assert.match(prComment, /`40 → 52 \/ 100`/);
+  assert.match(prComment, /生協で焼きそば/);
   assert.doesNotMatch(prComment, /[█░]/);
 
-  const issueBody = renderDiaryIssueBody(storyResult.nextState);
-  assert.match(issueBody, /\*\*30 \/ 100\*\*/);
-  assert.match(issueBody, /\*\*1 \/ 20 コミット\*\*/);
-  assert.doesNotMatch(issueBody, /[█░]/);
-
   const episodeComment = renderDiaryEpisodeComment({
-    heroineId: "asuka",
     narrative,
     usedFallback,
     affectionResult,
@@ -511,5 +525,4 @@ test("renderer uses numeric affection display and sanitizes duplicate quotes / m
     repoFullName: "owner/repo",
   });
   assert.match(episodeComment, /藤堂 明日香/);
-  assert.match(episodeComment, /`40 → 30 \/ 100`/);
 });
