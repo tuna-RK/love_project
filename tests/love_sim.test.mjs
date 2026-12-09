@@ -151,14 +151,18 @@ test("story_engine triggers all 7 signature INIAD events for Asuka", () => {
     },
   };
 
-  // 1. Security incident -> BAD_END
+  // 1. Security incident -> BAD_END & immediate reset to minimum (0) even from 100
+  const affSec = calculateAffection({
+    currentAffection: 100,
+    lintCounts: { critical: 1, error: 0, warning: 0 },
+    stats: baseGit.stats,
+  });
+  assert.equal(affSec.nextAffection, 0);
+  assert.equal(affSec.delta, -100);
+  assert.equal(affSec.routeStatus, "BAD_END");
   const resSec = advanceStory({
     state,
-    affectionResult: calculateAffection({
-      currentAffection: 50,
-      lintCounts: { critical: 1, error: 0, warning: 0 },
-      stats: baseGit.stats,
-    }),
+    affectionResult: affSec,
     lintResult: {
       counts: { critical: 1, error: 0, warning: 0 },
       signals: { hasSecurityIncident: true },
