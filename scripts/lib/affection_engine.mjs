@@ -192,12 +192,23 @@ export function calculateAffection({
     });
   }
 
-  const delta = clamp(rawDelta, rules.deltaMin, rules.deltaMax);
-  const nextAffection = clamp(
-    currentAffection + delta,
-    AFFECTION_MIN,
-    AFFECTION_MAX
-  );
+  let delta;
+  let nextAffection;
+  if (critical > 0) {
+    nextAffection = AFFECTION_MIN;
+    delta = AFFECTION_MIN - currentAffection;
+    breakdown.push({
+      reason: "即バッドエンド判定（Critical検出により好感度を最低値へリセット）",
+      delta,
+    });
+  } else {
+    delta = clamp(rawDelta, rules.deltaMin, rules.deltaMax);
+    nextAffection = clamp(
+      currentAffection + delta,
+      AFFECTION_MIN,
+      AFFECTION_MAX
+    );
+  }
   const actualDelta = nextAffection - currentAffection;
 
   let routeStatus = "NORMAL";
