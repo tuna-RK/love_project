@@ -56,9 +56,15 @@ GitHub Actions (pull_request / push to main / workflow_dispatch)
 
 ---
 
-## 他リポジトリでの再利用（Reusable Workflow）
+## 他の人が自分のリポジトリに導入する手順（最短 2 分）
 
-他の趣味リポジトリでも、`.github/workflows/love-sim.yml` を置くだけで同じ仕組みを導入できます。
+### 方法 A：Reusable Workflow として導入する（おすすめ）
+
+自分のリポジトリに **YAML ファイルを 1 つ追加するだけ** で導入できます。スクリプトやテスト一式をコピーする必要はありません。
+
+#### Step 1. ワークフローファイルを作成する
+
+導入したいリポジトリに `.github/workflows/love-sim.yml` を作成し、以下を貼り付けます。
 
 ```yaml
 name: Love Sim
@@ -67,6 +73,7 @@ on:
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -77,15 +84,103 @@ jobs:
   love-sim:
     uses: tuna-RK/love_project/.github/workflows/reusable-love-sim.yml@main
     secrets:
+      # OpenAI API を使わない場合（ローカルフォールバック / GitHub Models）は省略可
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-### カスタマイズ（`love-sim.config.json` / 変数）
+> **Note**: リポジトリのデフォルトブランチが `master` などの場合は `branches: [main]` を合わせて変更してください。
 
-リポジトリルートに `love-sim.config.json` を置くと、シーズン長・初期好感度・スコア係数・独自 Lint ルール・LLM プロバイダー（`openai` / `github-models` / `openai-compatible`）を上書きできます。
+#### Step 2. AI セリフ生成方式を選ぶ（3 パターン）
 
-- **対応 Linter アダプター**: ESLint (`eslint-report.json`), Python Ruff (`ruff-report.json`), Biome (`biome-report.json`), 組み込み静的チェッカー（`registerLintAdapter()` で拡張可能）
-- **LLM なしでも動作**: `OPENAI_API_KEY` 未設定時はローカルフォールバックで動作します。`LOVE_SIM_LLM_PROVIDER=github-models` を指定すると `GITHUB_TOKEN` を使った GitHub Models API 経由でも生成できます。
+1. **API キーなしでそのまま使う（ローカルフォールバック）**
+   - 追加設定は不要です。Step 1 のまま push するだけで、Lint 重大度に応じた好感度計算・イベント分岐・内蔵セリフで動作します。
+2. **OpenAI API で毎回オリジナルのセリフを生成する**
+   - 導入先リポジトリの `Settings > Secrets and variables > Actions > Secrets` で **`OPENAI_API_KEY`** を登録します。
+3. **GitHub Models を使う（OpenAI キー不要）**
+   - `love-sim.yml` に `with: llm_provider: github-models` と `permissions: models: read` を追加します（利用するモデル例：`gpt-4o-mini` 等）。
+
+```yaml
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  models: read
+
+jobs:
+  love-sim:
+    uses: tuna-RK/love_project/.github/workflows/reusable-love-sim.yml@main
+    with:
+      llm_provider: github-models
+      llm_model: gpt-4o-mini
+```
+
+#### Step 3. Actions の権限を確認する
+
+導入先リポジトリの `Settings > Actions > General > Workflow permissions` が **Read repository contents and packages permissions** 以上になっており、ワークフローの `permissions` で `issues: write` / `pull-requests: write` が許可されていることを確認してください。
+
+#### Step 4. 動作確認する
+
+- `main` へ何か 1 コミット push するか、テスト用の PR を作成します。
+- 成功すると **Issues** タブに **`[Love Sim] 開発恋愛日誌 — 藤堂 明日香（INIAD）`** が自動作成され、ステータス画面と Ep.1 のコメントが投稿されます（`main` ブランチの Git 履歴は汚れません）。
+
+---
+
+### Reusable Workflow オプション一覧（`with:`）
+
+| パラメータ | 既定値 | 説明 |
+| :--- | :--- | :--- |
+| `llm_provider` | `openai` | `openai` / `github-models` / `openai-compatible` |
+| `llm_model` | `gpt-4.1-mini` | 使用するモデル名 |
+| `llm_base_url` | `""` | `openai-compatible` 利用時のカスタムエンドポイント URL |
+| `config_path` | `love-sim.config.json` | カスタム設定ファイルのパス |
+| `eslint_report_path` | `eslint-report.json` | ESLint JSON レポート出力パス |
+| `ruff_report_path` | `ruff-report.json` | Ruff (Python) JSON レポート出力パス |
+| `biome_report_path` | `biome-report.json` | Biome JSON レポート出力パス |
+| `engine_ref` | `main` | エンジン側リポジトリの参照ブランチ / タグ |
+
+---
+
+### 方法 B：Fork してキャラやイベントを独自に作り変えて使う
+
+ヒロインの性格・世界観・セリフを自分好みに書き換えたい場合は、このリポジトリを Fork して以下を編集してください。
+
+1. `scripts/lib/story_engine.mjs`: ヒロイン設定（`ASUKA_PROFILE`）・舞台（`INIAD_WORLD`）・イベント条件（`STORY_EVENT_RULES`）
+2. `scripts/lib/prompt_builder.mjs`: プロンプト（`buildPsychologicalSafetySystemPrompt`）とローカルフォールバック台本
+3. 他リポから自分の Fork を Reusable Workflow として呼ぶ場合は、`.github/workflows/reusable-love-sim.yml` 内の `repository: tuna-RK/love_project` を自分の `<owner>/<repo>` に書き換えてください。
+
+---
+
+### `love-sim.config.json` によるノーコードカスタマイズ
+
+導入先リポジトリのルートに `love-sim.config.json` を置くと、コードを書き換えずにシーズン長・スコア係数・独自 Lint ルール等を調整できます。
+
+```json
+{
+  "seasonLength": 20,
+  "initialAffection": 40,
+  "scoringRules": {
+    "cleanCommitBonus": 10,
+    "testBonus": 5
+  },
+  "extraLintRules": [
+    {
+      "id": "custom/no-alert",
+      "severity": "warning",
+      "regex": "\\balert\\(",
+      "message": "本番コードでの alert() 使用は避けてください。"
+    }
+  ],
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-4.1-mini"
+  }
+}
+```
+
+- **対応 Linter アダプター**: ESLint（`eslint.config.*` / `.eslintrc*` があれば自動実行）、Python Ruff（Runner に `ruff` が入っていれば自動実行）、Biome（`biome.json` とローカル導入があれば自動実行）、組み込み静的チェッカー（設定不要で常時動作）。
+- **トラブルシューティング**:
+  - Fork からの PR では GitHub のセキュリティ仕様により `GITHUB_TOKEN` が読み取り専用になるため、Issue / PR コメントはスキップされ、**Actions の Summary タブ**にレビュー結果が出力されます。
+  - 恋愛日誌 Issue を閉じると、次回の push / PR 時に新しい日誌 Issue が新規作成されます（リセットしたいときに便利です）。
 
 ---
 
